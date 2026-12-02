@@ -1,0 +1,76 @@
+services:
+  mailhog:
+    image: mailhog/mailhog:v1.0.1
+    ports:
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
+    restart: unless-stopped
+
+  database:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: kma_idp
+      MYSQL_USER: kma_idp_app
+      MYSQL_PASSWORD: ${DB_PASSWORD:-kma-idp-local-password}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-kma-idp-root-password}
+    volumes:
+      - smartcart-mysql:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p$${MYSQL_ROOT_PASSWORD} --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: ./SmartCard-BE
+    environment:
+      SPRING_PROFILES_ACTIVE: local,mailhog
+      PORT: 8080
+      BIND_ADDRESS: 0.0.0.0
+      DB_URL: jdbc:mysql://database:3306/kma_idp?useUnicode=true&characterEncoding=UTF-8&serverTimezone=UTC
+      DB_USERNAME: kma_idp_app
+      DB_PASSWORD: ${DB_PASSWORD:-kma-idp-local-password}
+      BOOTSTRAP_PASSWORD: ${BOOTSTRAP_PASSWORD:-change-me-bootstrap-2026}
+      APP_MFA_REQUIRE_ADMIN: "true"
+      APP_ALLOW_SIMULATOR: "true"
+      SMTP_HOST: mailhog
+      SMTP_PORT: "1025"
+      SMTP_FROM: no-reply@kma.local
+      SMTP_USERNAME: ""
+      SMTP_PASSWORD: ""
+      SMTP_AUTH: "false"
+      SMTP_STARTTLS_ENABLED: "false"
+      SMTP_STARTTLS_REQUIRED: "false"
+      OUTBOX_ENABLED: "true"
+      OUTBOX_POLL_MS: "1000"
+      IDP_ISSUER: https://smartcart.local
+      WEBAUTHN_RP_ID: smartcart.local
+      WEBAUTHN_ORIGIN: https://smartcart.local
+    depends_on:
+      database:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./SmartCard-BE/.local:/app/.local
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./SmartCard-FE
+    environment:
+      IDP_API_BASE_URL: http://backend:8080
+      WEB_BIND_ADDRESS: 0.0.0.0
+      WEB_ALLOWED_HOSTS: smartcart.local,smartcart.local:80,smartcart.local:443
+      WEB_ALLOWED_ORIGINS: https://smartcart.local,http://smartcart.local
+    depends_on:
+      backend:
+        condition: service_started
+    ports:
+      - "127.0.0.1:8787:8787"
+    restart: unless-stopped
+
+volumes:
+  smartcart-mysql:

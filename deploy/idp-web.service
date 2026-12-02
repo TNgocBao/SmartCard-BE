@@ -1,0 +1,17 @@
+[Unit]
+Description=KMA SmartCard web bridge
+After=network.target idp-backend.service
+
+[Service]
+Type=simple
+User=pvd
+WorkingDirectory=/home/pvd/Desktop/IDP_SmartCart/SmartCard-FE
+Environment=IDP_API_BASE_URL=http://127.0.0.1:8080
+Environment=WEB_ALLOWED_HOSTS=smartcart.local,smartcart.local:80
+Environment=WEB_ALLOWED_ORIGINS=https://smartcart.local
+ExecStart=/home/pvd/Desktop/IDP_SmartCart/runtime/jdk-25.0.5.1+2/bin/java -Djava.awt.headless=true -cp target/classes:target/dependency/* vn.kma.desktop.WebApplication
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

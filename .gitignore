@@ -1,12 +1,39 @@
+# Java / Maven
 **/target/
 **/build/
 **/data/
 **/.idea/
 *.iml
+
+# Local configuration and credentials
 .env
+*.env
 *.p12
 *.jks
+*.keystore
 *.log
 *.zip
 .cache/
 **/.local/
+
+# Node.js
+**/node_modules/
+**/dist/
+npm-debug.log*
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+
+# Operating system files
+.DS_Store
+Thumbs.db
+
+# Local runtime & JDK archives
+/runtime/
+*.tar.gz
+*.zip
