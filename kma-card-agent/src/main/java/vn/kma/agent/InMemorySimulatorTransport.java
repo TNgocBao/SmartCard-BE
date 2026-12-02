@@ -1,0 +1,349 @@
+package vn.kma.agent;
+
+import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.SecureRandom;
+import java.security.Signature;
+import java.security.interfaces.RSAPrivateKey;
+import java.security.interfaces.RSAPublicKey;
+import java.util.Arrays;
+
+/**
+ * Bộ giả lập Applet KMA Identity v1.1 chạy ngay trong RAM (chế độ agent.transport=MOCK).
+ * Thực thi đầy đủ contract APDU v1 + mở rộng v1.1:
+ * - AID: F04B4D4149445001
+ * - INS 10 (Card ID 16B), INS 20 (RSA-2048 Modulus 256B), INS 21 (Exponent)
+ * - INS 40 (VERIFY User PIN, ASCII '0'-'9', 5 lần thử -> 63Cx -> 6983)
+ * - INS 30 (SHA256withRSA trên 32..100 byte, reset User PIN sau khi ký)
+ * - INS 42 (CHANGE User PIN 6..12 chữ số, reset User PIN sau khi đổi)
+ * - INS 44 (VERIFY Admin PUK, mặc định "99999999", 8..16 ký tự ASCII in được, 5 lần thử)
+ * - INS 50 (RESET & RE-KEY: yêu cầu Admin PUK, xóa profile cũ, sinh Card ID + RSA-2048 mới, đặt PIN khởi tạo)
+ * - INS 52 (WRITE PROFILE: yêu cầu Admin PUK, ghi tối đa 240 byte UTF-8)
+ * - INS 54 (READ PROFILE: đọc metadata cơ bản đã nạp trên thẻ)
+ */
+public final class InMemorySimulatorTransport implements CardTransport {
+
+    private static final byte[] APPLET_AID = new byte[] {
+            (byte) 0xF0, 0x4B, 0x4D, 0x41, 0x49, 0x44, 0x50, 0x01
+    };
+    private static final int MAX_PIN_TRIES = 5;
+    private static final int MAX_PUK_TRIES = 5;
+    private static final int MAX_PROFILE_BYTES = 240;
+
+    private final SecureRandom random = new SecureRandom();
+    private byte[] cardId;
+    private RSAPublicKey publicKey;
+    private RSAPrivateKey privateKey;
+
+    private byte[] pin = "123456".getBytes(StandardCharsets.US_ASCII);
+    private int triesRemaining = MAX_PIN_TRIES;
+    private boolean pinValidated = false;
+
+    private final byte[] adminPuk = "99999999".getBytes(StandardCharsets.US_ASCII);
+    private int adminTriesRemaining = MAX_PUK_TRIES;
+    private boolean adminValidated = false;
+
+    private byte[] userProfile = new byte[0];
+    private boolean appletSelected = false;
+
+    public InMemorySimulatorTransport() {
+        regenerateIdentityAndKeys();
+    }
+
+    private void regenerateIdentityAndKeys() {
+        try {
+            byte[] newId = new byte[16];
+            random.nextBytes(newId);
+
+            KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
+            kpg.initialize(2048, random);
+            KeyPair kp = kpg.generateKeyPair();
+
+            this.cardId = newId;
+            this.publicKey = (RSAPublicKey) kp.getPublic();
+            this.privateKey = (RSAPrivateKey) kp.getPrivate();
+        } catch (Exception e) {
+            throw new IllegalStateException("Không thể khởi tạo khóa RSA-2048 cho InMemorySimulatorTransport", e);
+        }
+    }
+
+    @Override
+    public String transportType() {
+        return "SIMULATOR";
+    }
+
+    @Override
+    public boolean isCardPresent() {
+        return true;
+    }
+
+    @Override
+    public void connect() {
+        this.appletSelected = false;
+        this.pinValidated = false;
+        this.adminValidated = false;
+    }
+
+    @Override
+    public void disconnect() {
+        this.appletSelected = false;
+        this.pinValidated = false;
+        this.adminValidated = false;
+    }
+
+    @Override
+    public byte[] transmit(byte[] apdu) throws CardOperationException {
+        if (apdu == null || apdu.length < 4) {
+            return sw(0x6700);
+        }
+        int cla = apdu[0] & 0xFF;
+        int ins = apdu[1] & 0xFF;
+        int p1 = apdu[2] & 0xFF;
+        int p2 = apdu[3] & 0xFF;
+
+        // SELECT AID (00 A4 04 00 Lc AID [Le])
+        if (cla == 0x00 && ins == 0xA4) {
+            if (p1 != 0x04 || p2 != 0x00) {
+                return sw(0x6A86);
+            }
+            if (apdu.length < 5) {
+                return sw(0x6700);
+            }
+            int lc = apdu[4] & 0xFF;
+            if (apdu.length < 5 + lc) {
+                return sw(0x6700);
+            }
+            byte[] aid = Arrays.copyOfRange(apdu, 5, 5 + lc);
+            if (!Arrays.equals(aid, APPLET_AID)) {
+                this.appletSelected = false;
+                this.pinValidated = false;
+                this.adminValidated = false;
+                return sw(0x6A82);
+            }
+            this.appletSelected = true;
+            this.pinValidated = false;
+            this.adminValidated = false;
+            return sw(0x9000);
+        }
+
+        if (!appletSelected) {
+            return sw(0x6D00);
+        }
+        if (cla != 0x80) {
+            return sw(0x6E00);
+        }
+        if (p1 != 0x00 || p2 != 0x00) {
+            return sw(0x6A86);
+        }
+
+        return switch (ins) {
+            case 0x10 -> withOk(cardId);
+            case 0x20 -> withOk(toUnsignedFixedLength(publicKey.getModulus(), 256));
+            case 0x21 -> withOk(toUnsignedMinimal(publicKey.getPublicExponent()));
+            case 0x40 -> handleVerifyPin(extractData(apdu));
+            case 0x30 -> handleSign(extractData(apdu));
+            case 0x42 -> handleChangePin(extractData(apdu));
+            case 0x44 -> handleVerifyAdminPuk(extractData(apdu));
+            case 0x50 -> handleResetAndRekey(extractData(apdu));
+            case 0x52 -> handleWriteProfile(extractData(apdu));
+            case 0x54 -> withOk(userProfile);
+            default -> sw(0x6D00);
+        };
+    }
+
+    private byte[] handleVerifyPin(byte[] input) {
+        if (triesRemaining <= 0) {
+            pinValidated = false;
+            return sw(0x6983);
+        }
+        if (input == null || input.length < 6 || input.length > 12) {
+            return sw(0x6700);
+        }
+        if (!isAsciiDigits(input)) {
+            return sw(0x6A80);
+        }
+        if (Arrays.equals(pin, input)) {
+            triesRemaining = MAX_PIN_TRIES;
+            pinValidated = true;
+            return sw(0x9000);
+        }
+        pinValidated = false;
+        triesRemaining--;
+        if (triesRemaining <= 0) {
+            return sw(0x6983);
+        }
+        return sw(0x63C0 | (triesRemaining & 0x0F));
+    }
+
+    private byte[] handleVerifyAdminPuk(byte[] input) {
+        if (adminTriesRemaining <= 0) {
+            adminValidated = false;
+            return sw(0x6983);
+        }
+        if (input == null || input.length < 8 || input.length > 16) {
+            return sw(0x6700);
+        }
+        if (!isAsciiPrintable(input)) {
+            return sw(0x6A80);
+        }
+        if (Arrays.equals(adminPuk, input)) {
+            adminTriesRemaining = MAX_PUK_TRIES;
+            adminValidated = true;
+            return sw(0x9000);
+        }
+        adminValidated = false;
+        adminTriesRemaining--;
+        if (adminTriesRemaining <= 0) {
+            return sw(0x6983);
+        }
+        return sw(0x63C0 | (adminTriesRemaining & 0x0F));
+    }
+
+    private byte[] handleSign(byte[] payload) {
+        if (!pinValidated) {
+            return sw(0x6982);
+        }
+        try {
+            if (payload == null || payload.length < 32 || payload.length > 100) {
+                return sw(0x6700);
+            }
+            Signature sig = Signature.getInstance("SHA256withRSA");
+            sig.initSign(privateKey);
+            sig.update(payload);
+            byte[] signatureBytes = sig.sign();
+            return withOk(signatureBytes);
+        } catch (Exception e) {
+            return sw(0x6F00);
+        } finally {
+            pinValidated = false;
+        }
+    }
+
+    private byte[] handleChangePin(byte[] newPin) {
+        if (!pinValidated) {
+            return sw(0x6982);
+        }
+        try {
+            if (newPin == null || newPin.length < 6 || newPin.length > 12) {
+                return sw(0x6700);
+            }
+            if (!isAsciiDigits(newPin)) {
+                return sw(0x6A80);
+            }
+            Arrays.fill(this.pin, (byte) 0);
+            this.pin = Arrays.copyOf(newPin, newPin.length);
+            this.triesRemaining = MAX_PIN_TRIES;
+            return sw(0x9000);
+        } finally {
+            pinValidated = false;
+        }
+    }
+
+    private byte[] handleResetAndRekey(byte[] initialPin) {
+        if (!adminValidated) {
+            return sw(0x6982);
+        }
+        try {
+            if (initialPin == null || initialPin.length < 6 || initialPin.length > 12) {
+                return sw(0x6700);
+            }
+            if (!isAsciiDigits(initialPin)) {
+                return sw(0x6A80);
+            }
+            // Xóa sạch profile cũ và tạo mới hoàn toàn Card ID + khóa RSA-2048
+            Arrays.fill(this.userProfile, (byte) 0);
+            this.userProfile = new byte[0];
+            regenerateIdentityAndKeys();
+
+            Arrays.fill(this.pin, (byte) 0);
+            this.pin = Arrays.copyOf(initialPin, initialPin.length);
+            this.triesRemaining = MAX_PIN_TRIES;
+            this.pinValidated = false;
+            return sw(0x9000);
+        } finally {
+            adminValidated = false;
+        }
+    }
+
+    private byte[] handleWriteProfile(byte[] profileData) {
+        if (!adminValidated) {
+            return sw(0x6982);
+        }
+        try {
+            if (profileData == null || profileData.length == 0 || profileData.length > MAX_PROFILE_BYTES) {
+                return sw(0x6700);
+            }
+            Arrays.fill(this.userProfile, (byte) 0);
+            this.userProfile = Arrays.copyOf(profileData, profileData.length);
+            return sw(0x9000);
+        } finally {
+            adminValidated = false;
+        }
+    }
+
+    private static byte[] extractData(byte[] apdu) {
+        if (apdu.length < 5) {
+            return null;
+        }
+        int lc = apdu[4] & 0xFF;
+        if (apdu.length < 5 + lc) {
+            return null;
+        }
+        return Arrays.copyOfRange(apdu, 5, 5 + lc);
+    }
+
+    private static boolean isAsciiDigits(byte[] data) {
+        for (byte b : data) {
+            if (b < '0' || b > '9') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isAsciiPrintable(byte[] data) {
+        for (byte b : data) {
+            int unsigned = b & 0xFF;
+            if (unsigned < 0x21 || unsigned > 0x7E) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static byte[] toUnsignedFixedLength(BigInteger value, int length) {
+        byte[] raw = value.toByteArray();
+        if (raw.length == length) {
+            return raw;
+        }
+        byte[] out = new byte[length];
+        if (raw.length > length) {
+            System.arraycopy(raw, raw.length - length, out, 0, length);
+        } else {
+            System.arraycopy(raw, 0, out, length - raw.length, raw.length);
+        }
+        return out;
+    }
+
+    private static byte[] toUnsignedMinimal(BigInteger value) {
+        byte[] raw = value.toByteArray();
+        if (raw.length > 1 && raw[0] == 0x00) {
+            return Arrays.copyOfRange(raw, 1, raw.length);
+        }
+        return raw;
+    }
+
+    private static byte[] withOk(byte[] data) {
+        byte[] resp = new byte[data.length + 2];
+        System.arraycopy(data, 0, resp, 0, data.length);
+        resp[data.length] = (byte) 0x90;
+        resp[data.length + 1] = 0x00;
+        return resp;
+    }
+
+    private static byte[] sw(int code) {
+        return new byte[] { (byte) ((code >> 8) & 0xFF), (byte) (code & 0xFF) };
+    }
+}
