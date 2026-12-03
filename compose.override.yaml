@@ -1,0 +1,11 @@
+services:
+  database:
+    ports:
+      - "127.0.0.1:13306:3306"
+  mailhog:
+    ports: !override
+      - "127.0.0.1:11025:1025"
+      - "127.0.0.1:18025:8025"
+  backend:
+    ports: !override
+      - "127.0.0.1:18080:8080"

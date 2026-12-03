@@ -12,8 +12,10 @@ $JavaFiles = Get-ChildItem -Path $SrcDir -Recurse -Filter "*.java" | ForEach-Obj
 
 Write-Host "[BUILD] Đang biên dịch $($JavaFiles.Count) file Java (target Java 21 LTS)..."
 & javac --release 21 -encoding UTF-8 -d $OutDir @JavaFiles
+if ($LASTEXITCODE -ne 0) { throw "Card Agent compilation failed." }
 
 Write-Host "[BUILD] Đang đóng gói $JarPath..."
 & jar --create --file $JarPath --main-class vn.kma.agent.Main -C $OutDir .
+if ($LASTEXITCODE -ne 0) { throw "Card Agent packaging failed." }
 
 Write-Host "[BUILD] Thành công! Chạy lệnh .\run.ps1 để khởi động Local Card Agent."

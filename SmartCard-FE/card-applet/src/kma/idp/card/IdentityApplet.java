@@ -1,11 +1,21 @@
 package kma.idp.card;
 import javacard.framework.*;
 import javacard.security.*;
+import javacardx.crypto.Cipher;
 /** Lab protocol v1. Do not deploy a lab PIN or unverified firmware on production cards. */
 public final class IdentityApplet extends Applet {
     private final KeyPair keys;
     private final Signature signer;
     private final OwnerPIN pin;
+    private final OwnerPIN adminPuk;
+    private final AESKey profileKey;
+    private final Cipher profileCipher;
+    private final byte[] profile;
+    private final byte[] profileIv;
+    private final byte[] profileBackup;
+    private final byte[] profileIvBackup;
+    private boolean profileSlot;
+    private short profileLength;
     private final byte[] cardId;
     private final byte[] work;
     private IdentityApplet() {
@@ -18,6 +28,19 @@ public final class IdentityApplet extends Applet {
         }
         ;
         pin.update(initial,(short)0,(byte)initial.length);
+        adminPuk=new OwnerPIN((byte)5,(byte)16);
+        byte[] initialPuk={(byte)'9',(byte)'9',(byte)'9',(byte)'9',(byte)'9',(byte)'9',(byte)'9',(byte)'9'};
+        adminPuk.update(initialPuk,(short)0,(byte)initialPuk.length);
+        profileKey=(AESKey)KeyBuilder.buildKey(KeyBuilder.TYPE_AES,KeyBuilder.LENGTH_AES_128,false);
+        byte[] keyBytes=JCSystem.makeTransientByteArray((short)16,JCSystem.CLEAR_ON_DESELECT);
+        RandomData.getInstance(RandomData.ALG_SECURE_RANDOM).generateData(keyBytes,(short)0,(short)16);
+        profileKey.setKey(keyBytes,(short)0);
+        Util.arrayFillNonAtomic(keyBytes,(short)0,(short)16,(byte)0);
+        profileCipher=Cipher.getInstance(Cipher.ALG_AES_BLOCK_128_CBC_NOPAD,false);
+        profile=new byte[256];
+        profileIv=new byte[16];
+        profileBackup=new byte[256];
+        profileIvBackup=new byte[16];
         cardId=new byte[16];
         RandomData.getInstance(RandomData.ALG_SECURE_RANDOM).generateData(cardId,(short)0,(short)16);
         work=JCSystem.makeTransientByteArray((short)256,JCSystem.CLEAR_ON_DESELECT);
@@ -28,6 +51,7 @@ public final class IdentityApplet extends Applet {
     }
     public void deselect() {
         pin.reset();
+        adminPuk.reset();
     }
     public void process(APDU apdu) {
         if(selectingApplet())return;
@@ -61,6 +85,42 @@ public final class IdentityApplet extends Applet {
             pin.reset();
             Util.arrayFillNonAtomic(work,(short)0,(short)256,(byte)0);
             break;
+            case (byte)0x44:
+            length=receive(apdu);
+            if(length<8||length>16)ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+            if(!adminPuk.check(work,(short)0,(byte)length))ISOException.throwIt((short)(0x63C0|adminPuk.getTriesRemaining()));
+            Util.arrayFillNonAtomic(work,(short)0,(short)256,(byte)0);
+            break;
+            case (byte)0x52:
+            if(!adminPuk.isValidated())ISOException.throwIt(ISO7816.SW_SECURITY_STATUS_NOT_SATISFIED);
+            adminPuk.reset();
+            length=receive(apdu);
+            if(length<1||length>240)ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+            short padded=(short)((length/16+1)*16);
+            Util.arrayFillNonAtomic(work,length,(short)(padded-length),(byte)(padded-length));
+            byte[] nextProfile=profileSlot?profile:profileBackup;
+            byte[] nextIv=profileSlot?profileIv:profileIvBackup;
+            RandomData.getInstance(RandomData.ALG_SECURE_RANDOM).generateData(nextIv,(short)0,(short)16);
+            profileCipher.init(profileKey,Cipher.MODE_ENCRYPT,nextIv,(short)0,(short)16);
+            short encryptedLength=profileCipher.doFinal(work,(short)0,padded,nextProfile,(short)0);
+            JCSystem.beginTransaction();
+            profileLength=encryptedLength;
+            profileSlot=!profileSlot;
+            JCSystem.commitTransaction();
+            Util.arrayFillNonAtomic(work,(short)0,(short)256,(byte)0);
+            break;
+            case (byte)0x54:
+            if(profileLength==0) { apdu.setOutgoing(); apdu.setOutgoingLength((short)0); break; }
+            byte[] currentProfile=profileSlot?profileBackup:profile;
+            byte[] currentIv=profileSlot?profileIvBackup:profileIv;
+            profileCipher.init(profileKey,Cipher.MODE_DECRYPT,currentIv,(short)0,(short)16);
+            length=profileCipher.doFinal(currentProfile,(short)0,profileLength,work,(short)0);
+            byte padding=work[(short)(length-1)];
+            if(padding<1||padding>16)ISOException.throwIt(ISO7816.SW_DATA_INVALID);
+            length=(short)(length-padding);
+            send(apdu,length);
+            Util.arrayFillNonAtomic(work,(short)0,(short)256,(byte)0);
+            break;
             case (byte)0x30:
             if(!pin.isValidated())ISOException.throwIt(ISO7816.SW_SECURITY_STATUS_NOT_SATISFIED);
             length=receive(apdu);
@@ -78,9 +138,9 @@ public final class IdentityApplet extends Applet {
     private short receive(APDU apdu){
         short read=apdu.setIncomingAndReceive(),total=0;
         short incoming=apdu.getIncomingLength();
-        if(incoming>100)ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        if(incoming>240)ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
         while(read>0){
-            if((short)(total+read)>100)ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+            if((short)(total+read)>240)ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
             Util.arrayCopyNonAtomic(apdu.getBuffer(),apdu.getOffsetCdata(),work,total,read);
             total+=read;
             read=apdu.receiveBytes(apdu.getOffsetCdata());

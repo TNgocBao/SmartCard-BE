@@ -14,7 +14,8 @@ public class CardManagementService {
     public Map<String,Object> list(UserPrincipal user,String account,int page,boolean history) {
         if(page<0||page>10000)throw new ApiException(400,"INVALID_PAGE");
         String target=account==null?user.accountId():account;
-        if(!target.equals(user.accountId()))access.requireAccount(user,"credential.manage",target);
-        return Map.of("data",history?repository.history(target,page*50):repository.cards(target,page*50),"page",page);
+        if(!target.equals(user.accountId()))access.require(user,"card.inventory.read");
+        var data=history?repository.history(target,page*50):repository.cards(target,page*50,access.has(user,"card.inventory.read"));
+        return Map.of("data",data,"page",page);
     }
 }

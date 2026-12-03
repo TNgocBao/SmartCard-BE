@@ -9,6 +9,9 @@ import java.security.Signature;
 import java.security.interfaces.RSAPrivateKey;
 import java.security.interfaces.RSAPublicKey;
 import java.util.Arrays;
+import javax.crypto.Cipher;
+import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 
 /**
  * Bộ giả lập Applet KMA Identity v1.1 chạy ngay trong RAM (chế độ agent.transport=MOCK).
@@ -46,9 +49,12 @@ public final class InMemorySimulatorTransport implements CardTransport {
     private boolean adminValidated = false;
 
     private byte[] userProfile = new byte[0];
+    private final byte[] profileKey = new byte[16];
+    private byte[] profileIv = new byte[16];
     private boolean appletSelected = false;
 
     public InMemorySimulatorTransport() {
+        random.nextBytes(profileKey);
         regenerateIdentityAndKeys();
     }
 
@@ -148,7 +154,7 @@ public final class InMemorySimulatorTransport implements CardTransport {
             case 0x44 -> handleVerifyAdminPuk(extractData(apdu));
             case 0x50 -> handleResetAndRekey(extractData(apdu));
             case 0x52 -> handleWriteProfile(extractData(apdu));
-            case 0x54 -> withOk(userProfile);
+            case 0x54 -> handleReadProfile();
             default -> sw(0x6D00);
         };
     }
@@ -255,6 +261,7 @@ public final class InMemorySimulatorTransport implements CardTransport {
             // Xóa sạch profile cũ và tạo mới hoàn toàn Card ID + khóa RSA-2048
             Arrays.fill(this.userProfile, (byte) 0);
             this.userProfile = new byte[0];
+            random.nextBytes(profileKey);
             regenerateIdentityAndKeys();
 
             Arrays.fill(this.pin, (byte) 0);
@@ -275,11 +282,30 @@ public final class InMemorySimulatorTransport implements CardTransport {
             if (profileData == null || profileData.length == 0 || profileData.length > MAX_PROFILE_BYTES) {
                 return sw(0x6700);
             }
+            byte[] iv = new byte[16];
+            random.nextBytes(iv);
+            Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
+            cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(profileKey, "AES"), new IvParameterSpec(iv));
+            byte[] encrypted = cipher.doFinal(profileData);
             Arrays.fill(this.userProfile, (byte) 0);
-            this.userProfile = Arrays.copyOf(profileData, profileData.length);
+            this.profileIv = iv;
+            this.userProfile = encrypted;
             return sw(0x9000);
+        } catch (Exception e) {
+            return sw(0x6F00);
         } finally {
             adminValidated = false;
+        }
+    }
+
+    private byte[] handleReadProfile() {
+        if (userProfile.length == 0) return withOk(userProfile);
+        try {
+            Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
+            cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(profileKey, "AES"), new IvParameterSpec(profileIv));
+            return withOk(cipher.doFinal(userProfile));
+        } catch (Exception e) {
+            return sw(0x6F00);
         }
     }
 

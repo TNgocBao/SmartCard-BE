@@ -1,5 +1,6 @@
 package vn.kma.idp.account.service;
 
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -15,10 +16,14 @@ public class EnrollmentService {
     private final AuthenticationTransactions transactions;private final TotpService totp;private final RecoveryService recovery;private final AuthService auth;private final AccountRepository accounts;private final BCryptPasswordEncoder passwords;
     public EnrollmentService(AuthenticationTransactions transactions,TotpService totp,RecoveryService recovery,AuthService auth,AccountRepository accounts,BCryptPasswordEncoder passwords){this.transactions=transactions;this.totp=totp;this.recovery=recovery;this.auth=auth;this.accounts=accounts;this.passwords=passwords;}
     @Transactional public void setPassword(PasswordSetupProof request) {
-        if(!request.password().equals(request.confirmPassword()))throw new ApiException(400,"PASSWORD_CONFIRMATION_MISMATCH");
+        String password = request.password();
+        if (password == null || password.isBlank()) throw new ApiException(400, "PASSWORD_REQUIRED");
+        if (password.codePointCount(0, password.length()) < 6) throw new ApiException(400, "PASSWORD_TOO_SHORT");
+        if (password.getBytes(StandardCharsets.UTF_8).length > 72) throw new ApiException(400, "PASSWORD_TOO_LONG");
+        if (!password.equals(request.confirmPassword())) throw new ApiException(400, "PASSWORD_CONFIRMATION_MISMATCH");
         var tx=transactions.load(request.enrollmentToken(),"ENROLLMENT","RECOVERY_ENROLLMENT");
         accounts.lockAccount(tx.account());
-        accounts.setInitialPassword(tx.account(),"Initial password",passwords.encode(request.password()));
+        accounts.setInitialPassword(tx.account(),"Initial password",passwords.encode(password));
         tx.context().put("initialPasswordSet",true);
         transactions.update(tx);
     }

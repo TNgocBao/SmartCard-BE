@@ -3,7 +3,7 @@ from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
-import subprocess, os, threading, time, json
+import subprocess, os, threading, time, json, socket
 
 root = Path(__file__).resolve().parents[1]
 java = Path(os.environ.get('JAVA_HOME', '')) / 'bin/java.exe'
@@ -28,12 +28,15 @@ class Upstream(BaseHTTPRequestHandler):
 
 server = ThreadingHTTPServer(('127.0.0.1', 0), Upstream)
 threading.Thread(target=server.serve_forever, daemon=True).start()
-env = dict(os.environ, IDP_API_BASE_URL=f'http://127.0.0.1:{server.server_port}')
+with socket.socket() as probe:
+    probe.bind(('127.0.0.1', 0))
+    web_port = probe.getsockname()[1]
+env = dict(os.environ, WEB_PORT=str(web_port), IDP_API_BASE_URL=f'http://127.0.0.1:{server.server_port}')
 process = subprocess.Popen([str(java), '-Djava.awt.headless=true', '-cp', str(root/'target/classes')+';'+str(root/'target/dependency/*'), 'vn.kma.desktop.WebApplication'], cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
 cases = []
 
 def request(path, method='GET', payload=None, headers=None):
-    req = Request('http://127.0.0.1:8787'+path, data=None if payload is None else json.dumps(payload).encode(), method=method, headers=headers or {})
+    req = Request(f'http://127.0.0.1:{web_port}'+path, data=None if payload is None else json.dumps(payload).encode(), method=method, headers=headers or {})
     try:
         with urlopen(req, timeout=3) as response: return response.status, dict(response.headers), response.read()
     except HTTPError as e: return e.code, dict(e.headers), e.read()
@@ -64,9 +67,9 @@ try:
     check('Card read requires POST', request('/bridge/card/read')[0]==405)
     check('Upstream redirects are not followed', request('/api/v1/redirect')[0]==302)
     status, _, body = request('/bridge/card/read','POST',None, {'Origin':'http://127.0.0.1:8787','Content-Type':'application/json'})
-    check('Missing card payload is rejected before opening a device', status==400)
+    check('Legacy card read cannot bypass Agent authorization', status==410 and json.loads(body)['code']=='CARD_AGENT_REQUIRED')
     status, _, body = request('/bridge/card/read','POST',{'transport':'REMOTE'}, {'Origin':'http://127.0.0.1:8787','Content-Type':'application/json'})
-    check('Unknown card transport is rejected', status==400)
+    check('Legacy card route remains closed for arbitrary payloads', status==410)
     check('Oversized writes are rejected', request('/api/v1/example','POST',{'value':'x'*262145}, {'Origin':'http://127.0.0.1:8787','Content-Type':'application/json'})[0]==400)
     print(f'WEB BRIDGE HTTP CHECKS PASSED: {len(cases)}')
 finally:

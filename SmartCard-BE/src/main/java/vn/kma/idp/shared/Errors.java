@@ -31,7 +31,24 @@ public class Errors {
         var response=ErrorResponses.response(400,"VALIDATION_ERROR",request);
         if(e instanceof org.springframework.validation.BindException validation){
             var fields=validation.getBindingResult().getFieldErrors().stream().map(error->error.getField().split("[.\\[]",2)[0]).filter(field->field.matches("[A-Za-z][A-Za-z0-9_]{0,63}")).distinct().limit(5).toList();
-            if(!fields.isEmpty())response.getBody().setProperty("fields",fields);
+            if (!fields.isEmpty()) {
+                response.getBody().setProperty("fields", fields);
+                var reasons = new java.util.LinkedHashMap<String, String>();
+                for (var error : validation.getBindingResult().getFieldErrors()) {
+                    String field = error.getField().split("[.\\[]", 2)[0];
+                    if (!fields.contains(field)) continue;
+                    String reason = switch (java.util.Objects.toString(error.getCode(), "")) {
+                        case "NotBlank", "NotEmpty", "NotNull" -> "REQUIRED";
+                        case "Email", "Pattern" -> "FORMAT";
+                        case "Size", "Length" -> "LENGTH";
+                        case "Min", "Max", "Positive", "PositiveOrZero" -> "RANGE";
+                        default -> "INVALID";
+                    };
+                    if (reason.equals("REQUIRED")) reasons.put(field, reason);
+                    else reasons.putIfAbsent(field, reason);
+                }
+                response.getBody().setProperty("fieldReasons", reasons);
+            }
         }
         return response;
     }

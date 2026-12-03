@@ -136,7 +136,7 @@ public class SmartCardReprovisionService {
         if (challenge == null) throw new ApiException(401, "AUTHENTICATION_FAILED");
         if (challenge.get("consumed_at") != null) throw new ApiException(410, "CHALLENGE_EXPIRED");
         if (Instant.parse(challenge.get("expires_at").toString()).isBefore(Instant.now())) throw new ApiException(410, "CHALLENGE_EXPIRED");
-        if (!targetAccountId.equals(challenge.get("target_account_id"))) throw new ApiException(403, "ACCESS_DENIED");
+        if (!admin.accountId().equals(challenge.get("admin_account_id")) || !targetAccountId.equals(challenge.get("target_account_id"))) throw new ApiException(403, "ACCESS_DENIED");
         if (!newCardId.equals(challenge.get("card_identifier"))) throw new ApiException(400, "VALIDATION_ERROR");
         if (!fingerprint.equals(challenge.get("public_key_fingerprint"))) throw new ApiException(400, "INVALID_RSA_PUBLIC_KEY");
         if (!request.transport().equals(challenge.get("transport"))) throw new ApiException(400, "INVALID_TRANSPORT");
@@ -151,14 +151,25 @@ public class SmartCardReprovisionService {
             throw new ApiException(401, "AUTHENTICATION_FAILED");
         }
 
+        // Serialize enrollment and replacement for the same account. Never rely
+        // on the caller to enumerate its old cards (a lost card may be absent).
+        db.one("SELECT id FROM account WHERE id = ? FOR UPDATE", targetAccountId);
+        requireEnrollableAccount(targetAccountId);
+        var existingCard = db.jdbc.queryForList("SELECT status FROM smart_card_credential WHERE card_identifier = ?", newCardId);
+        if (!existingCard.isEmpty()) throw new ApiException(409,
+            "ACTIVE".equals(existingCard.getFirst().get("status")) ? "CARD_ALREADY_ASSIGNED" : "CARD_IDENTIFIER_RETIRED");
         challenges.markConsumed(request.challengeId(), Database.now());
 
+        var oldCards = db.jdbc.queryForList(
+            "SELECT credential_identifier FROM credential WHERE account_id = ? AND credential_type = 'SMART_CARD' AND status = 'ACTIVE'", targetAccountId);
         String revokedOld = null;
-        if (request.oldCardIdentifier() != null && !request.oldCardIdentifier().isBlank()) {
-            String oldCardId = normalizeCardIdentifier(request.oldCardIdentifier());
-            if (!oldCardId.equals(newCardId)) revokedOld = revokeActiveCard(targetAccountId, oldCardId, admin.accountId(), request.reason());
+        for (var oldCard : oldCards) {
+            revokedOld = revokeActiveCard(targetAccountId, oldCard.get("credential_identifier").toString(), admin.accountId(), request.reason());
         }
-        revokeActiveCard(targetAccountId, newCardId, admin.accountId(), request.reason());
+        if (!oldCards.isEmpty()) {
+            db.jdbc.update("UPDATE idp_session SET status = 'REVOKED', revoked_at = ? WHERE account_id = ? AND status = 'ACTIVE'", Database.now(), targetAccountId);
+            db.jdbc.update("UPDATE refresh_token SET status = 'REVOKED', revoked_at = ? WHERE account_id = ? AND status = 'ACTIVE'", Database.now(), targetAccountId);
+        }
 
         String credentialId = db.insert("credential", Map.of(
             "account_id", targetAccountId,

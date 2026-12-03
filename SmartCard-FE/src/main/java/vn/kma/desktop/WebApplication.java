@@ -10,20 +10,22 @@ import java.util.*;
 import java.util.concurrent.*;
 import vn.kma.desktop.card.*;
 
-/** Loopback-only web host, fixed upstream proxy and PC/SC bridge. No UI or token storage. */
+/** Loopback web host and fixed upstream proxy. Card operations require the authorized local Agent. */
 public final class WebApplication {
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final Object CARD_LOCK = new Object();
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).followRedirects(HttpClient.Redirect.NEVER).build();
     private static URI backend;
     private static Path web;
+    private static int webPort;
     public static void main(String[] args) throws Exception {
         String base = System.getenv().getOrDefault("IDP_API_BASE_URL", "http://127.0.0.1:8080").replaceAll("/$", "");
         backend = URI.create(base);
         if (backend.getHost() == null || backend.getUserInfo() != null || backend.getQuery() != null || backend.getFragment() != null || !("https".equals(backend.getScheme()) || ("http".equals(backend.getScheme()) && Set.of("localhost", "127.0.0.1", "backend").contains(backend.getHost())))) throw new IllegalArgumentException("Invalid IDP_API_BASE_URL");
         web = Path.of("dist").toAbsolutePath().normalize();
         var bindAddress = System.getenv().getOrDefault("WEB_BIND_ADDRESS", "127.0.0.1");
-        var server = HttpServer.create(new InetSocketAddress(bindAddress, 8787), 32);
+        webPort=Integer.parseInt(System.getenv().getOrDefault("WEB_PORT","8787"));
+        if(webPort<1||webPort>65535)throw new IllegalArgumentException("Invalid WEB_PORT");
+        var server = HttpServer.create(new InetSocketAddress(bindAddress, webPort), 32);
         server.createContext("/", WebApplication::handle);
         server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
         Runtime.getRuntime().addShutdownHook(new Thread(() -> server.stop(1)));
@@ -36,6 +38,8 @@ public final class WebApplication {
             String origin = x.getRequestHeaders().getFirst("Origin");
             Set<String> allowedHosts = new java.util.HashSet<>(Set.of("127.0.0.1:8787", "localhost:8787", "127.0.0.1:5173", "localhost:5173", "smartcart.local", "smartcart.local:80"));
             Set<String> allowedOrigins = new java.util.HashSet<>(Set.of("http://127.0.0.1:8787", "http://localhost:8787", "http://127.0.0.1:5173", "http://localhost:5173", "http://smartcart.local"));
+            allowedHosts.add("127.0.0.1:"+webPort);
+            allowedHosts.add("localhost:"+webPort);
             String extraHosts = System.getenv().getOrDefault("WEB_ALLOWED_HOSTS", "");
             String extraOrigins = System.getenv().getOrDefault("WEB_ALLOWED_ORIGINS", "");
             if (!extraHosts.isBlank()) allowedHosts.addAll(Arrays.stream(extraHosts.split(",")).map(String::trim).filter(v -> !v.isBlank()).collect(java.util.stream.Collectors.toSet()));
@@ -88,23 +92,7 @@ public final class WebApplication {
         if (path.equals("/bridge/status") && x.getRequestMethod().equals("GET")) { reply(x,200,Map.of("status","UP")); return; }
         if (!Set.of("/bridge/card/read","/bridge/card/sign","/bridge/card/pin").contains(path)) { reply(x,404,Map.of("code","RESOURCE_NOT_FOUND")); return; }
         if (!x.getRequestMethod().equals("POST")) { reply(x,405,Map.of("code","METHOD_NOT_ALLOWED")); return; }
-        JsonNode data = JSON.readTree(body(x));
-        if (data == null || !data.isObject()) throw new IllegalArgumentException();
-        String mode = data.path("transport").asText();
-        if (!Set.of("SIMULATOR","PCSC").contains(mode)) throw new IllegalArgumentException();
-        synchronized (CARD_LOCK) {
-            try (var transport = new PcscTransport(mode.equals("SIMULATOR"),"127.0.0.1",9025)) {
-                var client = new CardClient(transport);
-                var identity = client.identity();
-                if (path.endsWith("/read")) { reply(x,200,identity); return; }
-                if (!identity.identifier().equals(data.path("cardIdentifier").asText())) throw new CardOperationException("CARD_CHANGED");
-                char[] pin = data.path("pin").asText().toCharArray();
-                try {
-                    if (path.endsWith("/sign")) reply(x,200,Map.of("signature",Base64.getEncoder().encodeToString(client.sign(Base64.getDecoder().decode(data.path("payload").asText()),pin))));
-                    else { client.changePin(pin,data.path("newPin").asText().toCharArray()); reply(x,200,Map.of("status","OK")); }
-                } finally { Arrays.fill(pin,'\0'); }
-            }
-        }
+        reply(x,410,Map.of("code","CARD_AGENT_REQUIRED"));
     }
     private static void reply(HttpExchange x,int status,Object data) throws java.io.IOException {
         byte[] bytes = JSON.writeValueAsBytes(data);

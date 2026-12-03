@@ -50,12 +50,16 @@ public final class CardOperationException extends Exception {
 
     public static CardOperationException fromStatusWord(int sw, String operation) {
         int masked = sw & 0xFFFF;
+        boolean verifyingPuk = "VERIFY_ADMIN_PUK".equals(operation);
+        if (verifyingPuk && (masked == 0x6983 || masked == 0x63C0)) {
+            return new CardOperationException("PUK_BLOCKED", 423, "PUK đã bị khóa.", masked, 0, null);
+        }
         if ((masked & 0xFFF0) == 0x63C0) {
             int remaining = masked & 0x000F;
             return new CardOperationException(
-                    "PIN_INVALID",
+                    verifyingPuk ? "PUK_INVALID" : "PIN_INVALID",
                     401,
-                    "Mã PIN không chính xác. Số lần thử còn lại: " + remaining,
+                    (verifyingPuk ? "PUK" : "PIN") + " không đúng. Số lần thử còn lại: " + remaining,
                     masked,
                     remaining,
                     null);

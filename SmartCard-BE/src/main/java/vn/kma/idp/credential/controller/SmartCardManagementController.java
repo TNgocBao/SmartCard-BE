@@ -22,19 +22,19 @@ public class SmartCardManagementController {
 
     @GetMapping("/api/v1/smart-cards/lookup")
     public Object lookup(@AuthenticationPrincipal UserPrincipal user, @RequestParam String cardIdentifier) {
-        access.require(user, "credential.manage");
+        access.require(user, "card.inventory.read");
         return service.lookup(cardIdentifier);
     }
 
     @PostMapping("/api/v1/accounts/{accountId}/smart-cards/enrollment-challenge")
     public Object enrollmentChallenge(@AuthenticationPrincipal UserPrincipal user, @PathVariable String accountId, @Valid @RequestBody EnrollmentChallengeRequest request) {
-        access.requireAccount(user, "credential.manage", accountId);
+        access.requireAccount(user, "card.manage", accountId);
         return service.enrollmentChallenge(user, accountId, request);
     }
 
     @PostMapping("/api/v1/accounts/{accountId}/smart-cards/reprovision")
     public Object reprovision(@AuthenticationPrincipal UserPrincipal user, @PathVariable String accountId, @Valid @RequestBody ReprovisionRequest request) {
-        access.requireAccount(user, "credential.manage", accountId);
+        access.requireAccount(user, "card.manage", accountId);
         return service.reprovision(user, accountId, request);
     }
 }

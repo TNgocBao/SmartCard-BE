@@ -29,6 +29,20 @@ public final class JsonUtil {
                 sb.append('"').append(escape(s)).append('"');
             } else if (v instanceof Number || v instanceof Boolean) {
                 sb.append(v);
+            } else if (v instanceof Map<?,?> map) {
+                var nested=new LinkedHashMap<String,Object>();
+                map.forEach((key,value)->nested.put(String.valueOf(key),value));
+                sb.append(toJsonObject(nested));
+            } else if (v instanceof Iterable<?> values) {
+                sb.append('[');
+                boolean firstValue=true;
+                for(Object value:values){
+                    if(!firstValue)sb.append(',');
+                    firstValue=false;
+                    String wrapped=toJsonObject(Map.of("v",value));
+                    sb.append(wrapped,5,wrapped.length()-1);
+                }
+                sb.append(']');
             } else {
                 sb.append('"').append(escape(String.valueOf(v))).append('"');
             }

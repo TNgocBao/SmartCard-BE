@@ -50,6 +50,7 @@ public final class ContractFlowChecks {
         var invite=admin.call("POST","/api/v1/accounts/"+adminId+"/activation-invite",Map.of());
         var activated=admin.call("POST","/api/v1/auth/activate",Map.of("token",invite.path("oneTimeActivationToken").asText()));
         String enrollToken=activated.path("enrollmentToken").asText();
+        admin.call("POST","/api/v1/auth/enrollment/password/set",Map.of("enrollmentToken",enrollToken,"password","ContractAdmin2026!","confirmPassword","ContractAdmin2026!"));
         var setup=admin.call("POST","/api/v1/auth/enrollment/totp/setup",Map.of("token",enrollToken));
         String code=totp(setup.path("secret").asText(),0);
         var adminMfa=admin.call("POST","/api/v1/auth/enrollment/totp/verify",Map.of("enrollmentToken",enrollToken,"code",code));
@@ -77,6 +78,7 @@ public final class ContractFlowChecks {
         var userInvite=admin.call("POST","/api/v1/accounts/"+account+"/activation-invite",Map.of());
         var userActivation=user.call("POST","/api/v1/auth/activate",Map.of("token",userInvite.path("oneTimeActivationToken").asText()));
         String userEnroll=userActivation.path("enrollmentToken").asText();
+        user.call("POST","/api/v1/auth/enrollment/password/set",Map.of("enrollmentToken",userEnroll,"password","ContractUser2026!","confirmPassword","ContractUser2026!"));
         var userSetup=user.call("POST","/api/v1/auth/enrollment/totp/setup",Map.of("token",userEnroll));
         user.call("POST","/api/v1/auth/enrollment/totp/verify",Map.of("enrollmentToken",userEnroll,"code",totp(userSetup.path("secret").asText(),0)));
         user.clear();

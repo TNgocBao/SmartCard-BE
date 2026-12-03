@@ -90,17 +90,22 @@ public final class CardClient {
             selectApplet();
             return readIdentityConnected();
         } finally {
-            transport.disconnect();
-            lock.unlock();
+            try {
+                transport.disconnect();
+            } finally {
+                lock.unlock();
+            }
         }
     }
 
     public String signChallenge(String payloadBase64, char[] pinChars) throws CardOperationException {
-        byte[] payload = decodeAndValidatePayload(payloadBase64);
-        byte[] pinBytes = validateAndEncodePin(pinChars, "PIN");
+        byte[] payload = null;
+        byte[] pinBytes = null;
 
         lock.lock();
         try {
+            payload = decodeAndValidatePayload(payloadBase64);
+            pinBytes = validateAndEncodePin(pinChars, "PIN");
             transport.connect();
             selectApplet();
 
@@ -115,33 +120,42 @@ public final class CardClient {
             }
             return Base64.getEncoder().encodeToString(signatureBytes);
         } finally {
-            Arrays.fill(pinBytes, (byte) 0);
+            if (pinBytes != null) Arrays.fill(pinBytes, (byte) 0);
+            if (payload != null) Arrays.fill(payload, (byte) 0);
             if (pinChars != null) {
                 Arrays.fill(pinChars, '\0');
             }
-            transport.disconnect();
-            lock.unlock();
+            try {
+                transport.disconnect();
+            } finally {
+                lock.unlock();
+            }
         }
     }
 
     public void changePin(char[] currentPinChars, char[] newPinChars) throws CardOperationException {
-        byte[] currentPin = validateAndEncodePin(currentPinChars, "PIN hiện tại");
-        byte[] newPin = validateAndEncodePin(newPinChars, "PIN mới");
+        byte[] currentPin = null;
+        byte[] newPin = null;
 
         lock.lock();
         try {
+            currentPin = validateAndEncodePin(currentPinChars, "PIN hiện tại");
+            newPin = validateAndEncodePin(newPinChars, "PIN mới");
             transport.connect();
             selectApplet();
 
             sendAndExpectOk(buildApduWithData(CLA_KMA, INS_VERIFY_PIN, currentPin, null), "VERIFY_PIN");
             sendAndExpectOk(buildApduWithData(CLA_KMA, INS_CHANGE_PIN, newPin, null), "CHANGE_PIN");
         } finally {
-            Arrays.fill(currentPin, (byte) 0);
-            Arrays.fill(newPin, (byte) 0);
+            if (currentPin != null) Arrays.fill(currentPin, (byte) 0);
+            if (newPin != null) Arrays.fill(newPin, (byte) 0);
             if (currentPinChars != null) Arrays.fill(currentPinChars, '\0');
             if (newPinChars != null) Arrays.fill(newPinChars, '\0');
-            transport.disconnect();
-            lock.unlock();
+            try {
+                transport.disconnect();
+            } finally {
+                lock.unlock();
+            }
         }
     }
 
@@ -150,11 +164,13 @@ public final class CardClient {
      * Yêu cầu Admin PUK hợp lệ (INS 44) trước khi gọi INS 50.
      */
     public CardIdentity resetCard(char[] adminPukChars, char[] initialPinChars) throws CardOperationException {
-        byte[] pukBytes = validateAndEncodePuk(adminPukChars);
-        byte[] initialPin = validateAndEncodePin(initialPinChars, "PIN khởi tạo");
+        byte[] pukBytes = null;
+        byte[] initialPin = null;
 
         lock.lock();
         try {
+            pukBytes = validateAndEncodePuk(adminPukChars);
+            initialPin = validateAndEncodePin(initialPinChars, "PIN khởi tạo");
             transport.connect();
             selectApplet();
 
@@ -164,12 +180,15 @@ public final class CardClient {
             // Đọc ngay Card ID + Public Key mới sau khi Re-key để trả về Web UI/Backend
             return readIdentityConnected();
         } finally {
-            Arrays.fill(pukBytes, (byte) 0);
-            Arrays.fill(initialPin, (byte) 0);
+            if (pukBytes != null) Arrays.fill(pukBytes, (byte) 0);
+            if (initialPin != null) Arrays.fill(initialPin, (byte) 0);
             if (adminPukChars != null) Arrays.fill(adminPukChars, '\0');
             if (initialPinChars != null) Arrays.fill(initialPinChars, '\0');
-            transport.disconnect();
-            lock.unlock();
+            try {
+                transport.disconnect();
+            } finally {
+                lock.unlock();
+            }
         }
     }
 
@@ -182,11 +201,13 @@ public final class CardClient {
                                         String fullName,
                                         String orgUnit,
                                         String issuedAt) throws CardOperationException {
-        byte[] pukBytes = validateAndEncodePuk(adminPukChars);
-        byte[] profileBytes = encodeProfilePayload(userCode, fullName, orgUnit, issuedAt);
+        byte[] pukBytes = null;
+        byte[] profileBytes = null;
 
         lock.lock();
         try {
+            pukBytes = validateAndEncodePuk(adminPukChars);
+            profileBytes = encodeProfilePayload(userCode, fullName, orgUnit, issuedAt);
             transport.connect();
             selectApplet();
 
@@ -195,10 +216,14 @@ public final class CardClient {
 
             return readProfileConnected();
         } finally {
-            Arrays.fill(pukBytes, (byte) 0);
+            if (profileBytes != null) Arrays.fill(profileBytes, (byte) 0);
+            if (pukBytes != null) Arrays.fill(pukBytes, (byte) 0);
             if (adminPukChars != null) Arrays.fill(adminPukChars, '\0');
-            transport.disconnect();
-            lock.unlock();
+            try {
+                transport.disconnect();
+            } finally {
+                lock.unlock();
+            }
         }
     }
 
@@ -212,8 +237,11 @@ public final class CardClient {
             selectApplet();
             return readProfileConnected();
         } finally {
-            transport.disconnect();
-            lock.unlock();
+            try {
+                transport.disconnect();
+            } finally {
+                lock.unlock();
+            }
         }
     }
 
@@ -279,7 +307,12 @@ public final class CardClient {
     }
 
     private byte[] sendAndExpectOk(byte[] commandApdu, String operation) throws CardOperationException {
-        byte[] rawResponse = transport.transmit(commandApdu);
+        byte[] rawResponse;
+        try {
+            rawResponse = transport.transmit(commandApdu);
+        } finally {
+            Arrays.fill(commandApdu, (byte) 0);
+        }
         if (rawResponse == null || rawResponse.length < 2) {
             throw new CardOperationException("INVALID_APDU_RESPONSE", 502, "Phản hồi APDU không hợp lệ.");
         }

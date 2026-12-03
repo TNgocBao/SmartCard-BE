@@ -21,7 +21,7 @@ public class AccountController {
         return accounts.onboard(jwt.accountId(),r.username(),r.displayName(),r.email()==null?"":r.email());
     }
     @PostMapping("/{id}/smart-cards") Map<String,Object> enroll(@AuthenticationPrincipal UserPrincipal jwt,@PathVariable String id,@Valid @RequestBody Card r) {
-        access.requireAccount(jwt,"credential.manage",id);
+        access.requireAccount(jwt,"card.manage",id);
         return accounts.enroll(jwt.accountId(),id,r.cardIdentifier().toUpperCase(),r.publicKeySpki(),r.transport());
     }
     @PostMapping("/{id}/lock") void lock(@AuthenticationPrincipal UserPrincipal jwt,@PathVariable String id) {

@@ -18,7 +18,7 @@ export class ApiClient {
     catch { throw new ApiError('CONNECTION_FAILED'); }
     let data;
     try { const text = await response.text(); data = text ? JSON.parse(text) : {}; if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error(); } catch { throw new ApiError('INVALID_SERVER_RESPONSE'); }
-    if (!response.ok) throw new ApiError(data.code || 'REQUEST_REJECTED', response.status, { requestId: data.requestId, fields: data.fields, remainingTries: data.remainingTries });
+    if (!response.ok) throw new ApiError(data.code || 'REQUEST_REJECTED', response.status, { requestId: data.requestId, fields: data.fields, fieldReasons: data.fieldReasons, remainingTries: data.remainingTries });
     return data;
   }
   async call(method, path, body) {

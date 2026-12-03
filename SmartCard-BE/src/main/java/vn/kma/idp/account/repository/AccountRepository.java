@@ -12,6 +12,13 @@ public class AccountRepository {
     public void lockAccount(String id) {
         db.one("SELECT id FROM account WHERE id=? FOR UPDATE",id);
     }
+    public boolean hasActiveSmartCard(String accountId) {
+        return db.jdbc.queryForObject("SELECT COUNT(*) FROM credential WHERE account_id=? AND credential_type='SMART_CARD' AND status='ACTIVE'",Integer.class,accountId)>0;
+    }
+    public void requireUnusedCard(String cardId) {
+        var cards=db.jdbc.queryForList("SELECT status FROM smart_card_credential WHERE card_identifier=?",cardId);
+        if(!cards.isEmpty()) throw new vn.kma.idp.shared.ApiException(409,"ACTIVE".equals(cards.getFirst().get("status"))?"CARD_ALREADY_ASSIGNED":"CARD_IDENTIFIER_RETIRED");
+    }
     private final Database db;
     public AccountRepository(Database db) {
         this.db=db;

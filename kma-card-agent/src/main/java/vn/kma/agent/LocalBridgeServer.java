@@ -31,10 +31,20 @@ public final class LocalBridgeServer {
     private final AgentConfig config;
     private final CardClient cardClient;
     private HttpServer server;
+    private final VirtualCardInventory inventory;
+    private final AgentBackend backend;
+    private static CardClient client(HttpExchange exchange) {
+        return (CardClient)exchange.getAttribute("authorizedCard");
+    }
 
     public LocalBridgeServer(AgentConfig config, CardClient cardClient) {
         this.config = config;
         this.cardClient = cardClient;
+        this.backend = new AgentBackend(System.getenv().getOrDefault("KMA_AGENT_API_BASE_URL","http://127.0.0.1:18080"));
+        try {
+            this.inventory = config.getTransportMode()==AgentConfig.TransportMode.MOCK
+                ? new VirtualCardInventory(cardClient,()->new CardClient(new InMemorySimulatorTransport(),config.getAppletAid())) : null;
+        } catch(CardOperationException e) { throw new IllegalStateException("Không khởi tạo được kho thẻ",e); }
     }
 
     public void start() throws IOException {
@@ -50,6 +60,8 @@ public final class LocalBridgeServer {
         this.server.createContext("/card/provision", exchange -> handleRequest(exchange, true, this::handleProvision));
         this.server.createContext("/card/profile", exchange -> handleRequest(exchange, true, this::handleReadProfile));
 
+        this.server.createContext("/cards", exchange -> handleRequest(exchange, true, this::handleCards));
+        this.server.createContext("/card/login", exchange -> handleRequest(exchange, true, this::handleLogin));
         this.server.start();
     }
 
@@ -65,6 +77,9 @@ public final class LocalBridgeServer {
     }
 
     private void handleRequest(HttpExchange exchange, boolean requireClientHeader, RouteHandler handler) {
+        synchronized(cardClient) { handleLocked(exchange,requireClientHeader,handler); }
+    }
+    private void handleLocked(HttpExchange exchange, boolean requireClientHeader, RouteHandler handler) {
         try {
             if (!validateHostHeader(exchange)) {
                 sendError(exchange, new CardOperationException("INVALID_HOST", 403, "Header Host không hợp lệ."));
@@ -96,6 +111,31 @@ public final class LocalBridgeServer {
                 }
             }
 
+            String path=exchange.getRequestURI().getPath();
+            if(requireClientHeader&&!path.equals("/card/login")) {
+                var view=backend.view(exchange.getRequestHeaders().getFirst("Authorization"));
+                exchange.setAttribute("cardView",view);
+                if(inventory!=null)inventory.synchronize(view);
+                if(!path.equals("/cards")) {
+                    boolean management=path.equals("/card/reset")||path.equals("/card/provision");
+                    String id=exchange.getRequestHeaders().getFirst("X-KMA-Card-Id");
+                    if((path.equals("/card/change-pin")||path.equals("/card/sign"))&&!"true".equals(view.get("cardManage"))) {
+                        view=new LinkedHashMap<>(view);
+                        view.put("inventoryRead","false");
+                    }
+                    CardClient selected;
+                    if(inventory!=null)selected=inventory.resolve(view,id,management);
+                    else {
+                        boolean admin="true".equals(view.get("inventoryRead"));
+                        String actual=cardClient.readIdentity().cardIdentifier();
+                        if((management&&!"true".equals(view.get("cardManage")))||(!admin&&!("ASSIGNED".equals(view.get("state_"+actual))&&view.get("accountId").equals(view.get("owner_"+actual)))))
+                            throw new CardOperationException("CARD_ACCESS_DENIED",403,"Bạn chưa được cấp thẻ này.");
+                        if(id!=null&&!id.equals(actual))throw new CardOperationException("CARD_CHANGED",409,"Thẻ đã thay đổi.");
+                        selected=cardClient;
+                    }
+                    exchange.setAttribute("authorizedCard",selected);
+                }
+            }
             handler.handle(exchange);
         } catch (CardOperationException e) {
             sendError(exchange, e);
@@ -122,7 +162,7 @@ public final class LocalBridgeServer {
 
     private void handleIdentity(HttpExchange exchange) throws IOException, CardOperationException {
         requireMethod(exchange, "GET");
-        CardClient.CardIdentity id = cardClient.readIdentity();
+        CardClient.CardIdentity id = client(exchange).readIdentity();
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("cardIdentifier", id.cardIdentifier());
         body.put("publicKeySpki", id.publicKeySpki());
@@ -145,7 +185,7 @@ public final class LocalBridgeServer {
         }
 
         try {
-            String signatureBase64 = cardClient.signChallenge(payload, pinChars);
+            String signatureBase64 = client(exchange).signChallenge(payload, pinChars);
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("signature", signatureBase64);
             body.put("algorithm", "SHA256withRSA");
@@ -166,7 +206,7 @@ public final class LocalBridgeServer {
         char[] currentPin = currentPinStr == null ? null : currentPinStr.toCharArray();
         char[] newPin = newPinStr == null ? null : newPinStr.toCharArray();
         try {
-            cardClient.changePin(currentPin, newPin);
+            client(exchange).changePin(currentPin, newPin);
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("status", "PIN_CHANGED");
             sendJson(exchange, 200, body);
@@ -188,7 +228,8 @@ public final class LocalBridgeServer {
         char[] initialPin = initialPinStr == null ? null : initialPinStr.toCharArray();
 
         try {
-            CardClient.CardIdentity newIdentity = cardClient.resetCard(adminPuk, initialPin);
+            CardClient.CardIdentity newIdentity = client(exchange).resetCard(adminPuk, initialPin);
+            if(inventory!=null)inventory.refreshed(client(exchange));
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("status", "CARD_RESET");
             body.put("cardIdentifier", newIdentity.cardIdentifier());
@@ -216,7 +257,7 @@ public final class LocalBridgeServer {
                 : (pukStr == null ? null : pukStr.toCharArray());
 
         try {
-            CardClient.UserProfile profile = cardClient.provisionProfile(adminPuk, userCode, fullName, orgUnit, issuedAt);
+            CardClient.UserProfile profile = client(exchange).provisionProfile(adminPuk, userCode, fullName, orgUnit, issuedAt);
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("status", "PROVISIONED");
             body.put("provisioned", profile.provisioned());
@@ -232,7 +273,7 @@ public final class LocalBridgeServer {
 
     private void handleReadProfile(HttpExchange exchange) throws IOException, CardOperationException {
         requireMethod(exchange, "GET");
-        CardClient.UserProfile profile = cardClient.readProfile();
+        CardClient.UserProfile profile = client(exchange).readProfile();
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("provisioned", profile.provisioned());
         body.put("userCode", profile.userCode());
@@ -240,6 +281,35 @@ public final class LocalBridgeServer {
         body.put("orgUnit", profile.orgUnit());
         body.put("issuedAt", profile.issuedAt());
         sendJson(exchange, 200, body);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void handleCards(HttpExchange exchange) throws Exception {
+        requireMethod(exchange,"GET");
+        var view=(Map<String,String>)exchange.getAttribute("cardView");
+        if(inventory!=null){sendJson(exchange,200,Map.of("data",inventory.list(view)));return;}
+        String id=cardClient.readIdentity().cardIdentifier();
+        boolean admin="true".equals(view.get("inventoryRead"));
+        boolean owner="ASSIGNED".equals(view.get("state_"+id))&&view.get("accountId").equals(view.get("owner_"+id));
+        var rows=admin||owner?java.util.List.of(Map.of("slotId",id,"cardIdentifier",id,"status",view.getOrDefault("state_"+id,"FREE"),"accountId",view.getOrDefault("owner_"+id,""))):java.util.List.of();
+        sendJson(exchange,200,Map.of("data",rows));
+    }
+    private void handleLogin(HttpExchange exchange) throws Exception {
+        requireMethod(exchange,"POST");
+        var body=JsonUtil.parseFlatObject(readBodyUtf8(exchange));
+        String username=body.get("username");
+        if(username==null||username.isBlank())throw new CardOperationException("INVALID_DATA",400,"Nhập tên đăng nhập.");
+        var challenge=backend.start(username);
+        String id=challenge.get("cardSelector");
+        CardClient selected=inventory==null?cardClient:inventory.loginCard(id);
+        if(!id.equals(VirtualCardInventory.selector(selected.readIdentity().cardIdentifier())))throw new CardOperationException("CARD_NOT_AVAILABLE",404,"Thẻ đã cấp chưa được kết nối.");
+        char[] pin=config.getPinMode()==AgentConfig.PinMode.NATIVE_DIALOG
+            ?promptNativeSecret("Nhập PIN để đăng nhập bằng thẻ:")
+            :body.getOrDefault("pin","").toCharArray();
+        try {
+            String signature=selected.signChallenge(challenge.get("payload"),pin);
+            sendJson(exchange,200,Map.of("signature",signature,"challengeId",challenge.get("challengeId")));
+        } finally { Arrays.fill(pin,'\0'); }
     }
 
     private char[] promptNativeSecret(String prompt) throws CardOperationException {
@@ -272,7 +342,7 @@ public final class LocalBridgeServer {
         if (allowedOrigin != null) {
             h.set("Access-Control-Allow-Origin", allowedOrigin);
             h.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-            h.set("Access-Control-Allow-Headers", "Content-Type, " + config.getClientHeader());
+            h.set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-KMA-Card-Id, " + config.getClientHeader());
             h.set("Access-Control-Allow-Private-Network", "true");
             h.set("Access-Control-Max-Age", "600");
         }

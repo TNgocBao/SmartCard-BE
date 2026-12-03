@@ -32,6 +32,8 @@ public class AccountService {
         var a=repository.findAccountById(accountId);
         if(!Set.of("PENDING_ACTIVATION","ACTIVE").contains(a.get("status"))) throw new ApiException(409,"ACCOUNT_NOT_ENROLLABLE");
         if(!Set.of("SIMULATOR","PCSC").contains(transport) || (!simulator && !"PCSC".equals(transport))) throw new ApiException(400,"INVALID_TRANSPORT");
+        if(repository.hasActiveSmartCard(accountId)) throw new ApiException(409,"ACCOUNT_ALREADY_HAS_ACTIVE_CARD");
+        repository.requireUnusedCard(cardId);
         try {
             var key=(RSAPublicKey)KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(Base64.getDecoder().decode(publicKey)));
             if(!Set.of(2048,3072,4096).contains(key.getModulus().bitLength()) || !key.getPublicExponent().equals(java.math.BigInteger.valueOf(65537))) throw new IllegalArgumentException();
