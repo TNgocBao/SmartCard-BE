@@ -23,12 +23,30 @@ Yêu cầu: **JDK 21 LTS** (`javac` và `java` có trong `PATH`).
 | Endpoint | Method | Header bắt buộc | Mô tả |
 |---|---|---|---|
 | `/health` | `GET` | Không | Kiểm tra Agent đang chạy, chế độ transport và trạng thái thẻ |
-| `/card/identity` | `GET` | `X-KMA-Bridge-Client` | Đọc `cardIdentifier` (32 hex), `publicKeySpki` (Base64 DER), `fingerprintSha256` |
-| `/card/sign` | `POST` | `X-KMA-Bridge-Client` | Nhận `{ "payload": "<Base64>", "pin": "123456" }`, VERIFY PIN rồi ký `SHA256withRSA` |
-| `/card/change-pin` | `POST` | `X-KMA-Bridge-Client` | Nhận `{ "currentPin": "...", "newPin": "..." }`, thực hiện `INS 40` rồi `INS 42` |
-| `/card/reset` | `POST` | `X-KMA-Bridge-Client` | Nhận `{ "adminPuk": "...", "initialPin": "123456" }`, xóa profile cũ, sinh Card ID + khóa RSA-2048 mới |
-| `/card/provision` | `POST` | `X-KMA-Bridge-Client` | Nhận `{ "adminPuk": "...", "userCode": "...", "fullName": "...", "orgUnit": "..." }`, ghi profile UTF-8 (tối đa 240B) |
-| `/card/profile` | `GET` | `X-KMA-Bridge-Client` | Đọc metadata cơ bản của user đang lưu trên thẻ để hiển thị/đối chiếu |
+| `/card/login` | `POST` | `X-KMA-Bridge-Client` | Nhận username/PIN, xin challenge từ backend, ký tại agent và trả challenge ID/chữ ký |
+| `/card/identity` | `GET` | `X-KMA-Bridge-Client`, `Authorization: Bearer ...` | Đọc `cardIdentifier` (32 hex), `publicKeySpki` (Base64 DER), `fingerprintSha256` |
+| `/card/sign` | `POST` | `X-KMA-Bridge-Client`, `Authorization: Bearer ...` | Nhận `{ "payload": "<Base64>", "pin": "123456" }`, VERIFY PIN rồi ký `SHA256withRSA` |
+| `/card/change-pin` | `POST` | `X-KMA-Bridge-Client`, `Authorization: Bearer ...` | Nhận `{ "currentPin": "...", "newPin": "..." }`, thực hiện `INS 40` rồi `INS 42` |
+| `/card/reset` | `POST` | `X-KMA-Bridge-Client`, `Authorization: Bearer ...` | Nhận `{ "adminPuk": "...", "initialPin": "123456" }`, xóa profile cũ, sinh Card ID + khóa RSA-2048 mới |
+| `/card/provision` | `POST` | `X-KMA-Bridge-Client`, `Authorization: Bearer ...` | Nhận `{ "adminPuk": "...", "userCode": "...", "fullName": "...", "orgUnit": "..." }`, ghi profile UTF-8 (tối đa 240B) |
+| `/card/profile` | `GET` | `X-KMA-Bridge-Client`, `Authorization: Bearer ...` | Đọc metadata cơ bản của user đang lưu trên thẻ để hiển thị/đối chiếu |
+
+`/health` không cần xác thực. `/card/login` chỉ cần custom client header vì đây
+là luồng trước đăng nhập; các endpoint thẻ còn lại yêu cầu bearer token hợp lệ
+và quyền truy cập thẻ từ backend. Origin `https://smartcart.local` được phép
+trong `agent.properties`; ứng dụng gọi agent tại `http://127.0.0.1:18787`.
+`run.ps1` nạp `smartcart.local.crt` vào trust store riêng của tiến trình Java
+khi file chứng chỉ nằm cạnh script.
+
+Với `frontend-bridge-client.js`, truyền access token bằng `authorizationProvider`
+cho các thao tác thẻ sau đăng nhập:
+
+```javascript
+const cardAgent = new KmaCardAgentClient({
+  backendBaseUrl: 'https://smartcart.local',
+  authorizationProvider: () => getCurrentAccessToken(),
+});
+```
 
 ## 4. Hợp đồng APDU v1.1 mở rộng (CLA `80`, P1/P2 `00`)
 
@@ -42,7 +60,10 @@ Yêu cầu: **JDK 21 LTS** (`javac` và `java` có trong `PATH`).
 ## 5. Lệnh PowerShell kiểm thử nhanh Reset & Provision (chế độ `MOCK`)
 
 ```powershell
-$headers = @{ "X-KMA-Bridge-Client" = "kma-idp-web-v1" }
+$headers = @{
+    "X-KMA-Bridge-Client" = "kma-idp-web-v1"
+    "Authorization" = "Bearer <access-token-with-cardManage-permission>"
+}
 
 # 1. Reset & sinh cặp khóa RSA-2048 mới (Admin PUK mặc định ở MOCK là 99999999)
 $resetBody = @{ adminPuk = "99999999"; initialPin = "654321" } | ConvertTo-Json

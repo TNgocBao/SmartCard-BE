@@ -41,6 +41,15 @@ public final class PortraitChecks {
             return card.transmit(apdu);
         }
     }
+    static final class Swapping implements CardTransport {
+        final CardTransport first,replacement;CardTransport active;int swapAfter;
+        Swapping(CardTransport first,CardTransport replacement){this.first=first;this.replacement=replacement;active=first;}
+        void swapOnNthNextConnect(int count){swapAfter=count;}
+        public String transportType(){return "SIMULATOR";}public boolean isCardPresent(){return true;}
+        public void connect()throws CardOperationException{if(swapAfter>0&&--swapAfter==0)active=replacement;active.connect();}
+        public byte[] transmit(byte[] apdu)throws CardOperationException{return active.transmit(apdu);}
+        public void disconnect(){active.disconnect();}
+    }
     public static void main(String[] args)throws Exception {
         if(args.length>0){restart(args[0]);return;}
         byte[] photo=picture(150,200,0x214321);String encoded=b64(photo);
@@ -113,12 +122,13 @@ public final class PortraitChecks {
     static byte[] apdu(int ins,byte[] data){byte[] result=new byte[5+data.length];result[0]=(byte)0x80;result[1]=(byte)ins;result[4]=(byte)data.length;System.arraycopy(data,0,result,5,data.length);return result;}
 
     static void http(byte[] photo)throws Exception {
-        var mock=new InMemorySimulatorTransport();var client=new CardClient(mock);String id=client.readIdentity().cardIdentifier();
+        var mock=new InMemorySimulatorTransport();var replacement=new InMemorySimulatorTransport();
+        var swapping=new Swapping(mock,replacement);var client=new CardClient(swapping);String id=client.readIdentity().cardIdentifier();
         var backend=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
         backend.createContext("/api/v1/smart-cards/agent-view",exchange->{
             String token=exchange.getRequestHeaders().getFirst("Authorization");
             var values=new LinkedHashMap<String,Object>();values.put("accountId",token!=null&&token.endsWith("other")?"other":"owner");
-            values.put("inventoryRead",Boolean.toString("Bearer admin".equals(token)));values.put("cardManage",Boolean.toString("Bearer admin".equals(token)));
+            values.put("inventoryRead",Boolean.toString("Bearer admin".equals(token)));values.put("cardManage",Boolean.toString("Bearer admin".equals(token)||"Bearer swap".equals(token)));
             values.put("state_"+id,"ASSIGNED");values.put("owner_"+id,"owner");
             byte[] bytes=JsonUtil.toJsonObject(values).getBytes(java.nio.charset.StandardCharsets.UTF_8);exchange.sendResponseHeaders(200,bytes.length);try(var out=exchange.getResponseBody()){out.write(bytes);}
         });backend.start();
@@ -134,7 +144,13 @@ public final class PortraitChecks {
                 var request=HttpRequest.newBuilder(URI.create(base+"/card/provision")).header("Authorization","Bearer "+token).header("X-KMA-Card-Id",id).header("X-KMA-Bridge-Client","kma-idp-web-v1").POST(HttpRequest.BodyPublishers.ofString(body)).build();
                 check(http.send(request,HttpResponse.BodyHandlers.ofString()).statusCode()==403,"write authorization before transfer "+token);
             }
+            String resetBody=JsonUtil.toJsonObject(Map.of("adminPuk","99999999","initialPin","123456"));
+            for(String suffix:List.of("/card/provision/extra","/card/reset/extra")){
+                var request=HttpRequest.newBuilder(URI.create(base+suffix)).header("Authorization","Bearer owner").header("X-KMA-Card-Id",id).header("X-KMA-Bridge-Client","kma-idp-web-v1").POST(HttpRequest.BodyPublishers.ofString(suffix.contains("reset")?resetBody:body)).build();
+                check(http.send(request,HttpResponse.BodyHandlers.ofString()).statusCode()==404,"reject non-exact management route "+suffix);
+            }
             check(client.readProfile().photoBase64()==null,"denied request did not write");
+            check(id.equals(client.readIdentity().cardIdentifier()),"rejected reset route did not rotate card");
             var request=HttpRequest.newBuilder(URI.create(base+"/card/provision")).header("Authorization","Bearer admin").header("X-KMA-Card-Id",id).header("X-KMA-Bridge-Client","kma-idp-web-v1").header("Accept","application/x-ndjson").POST(HttpRequest.BodyPublishers.ofString(body)).build();
             var response=http.send(request,HttpResponse.BodyHandlers.ofString());
             check(response.statusCode()==200&&response.body().contains("\"type\":\"progress\"")&&response.body().contains("\"type\":\"result\""),"streamed progress and result");
@@ -143,6 +159,11 @@ public final class PortraitChecks {
                 var read=HttpRequest.newBuilder(URI.create(base+"/card/profile")).header("Authorization","Bearer "+token).header("X-KMA-Card-Id",id).header("X-KMA-Bridge-Client","kma-idp-web-v1").GET().build();
                 var result=http.send(read,HttpResponse.BodyHandlers.ofString());check(result.statusCode()==(token.equals("owner")?200:403),"read authorization "+token);
             }
+            swapping.swapOnNthNextConnect(2);
+            var swapped=HttpRequest.newBuilder(URI.create(base+"/card/provision")).header("Authorization","Bearer swap").header("X-KMA-Card-Id",id).header("X-KMA-Bridge-Client","kma-idp-web-v1").header("Accept","application/x-ndjson").POST(HttpRequest.BodyPublishers.ofString(body)).build();
+            var swapResponse=http.send(swapped,HttpResponse.BodyHandlers.ofString());
+            check(swapResponse.statusCode()==200&&swapResponse.body().contains("\"errorCode\":\"CARD_CHANGED\""),"card swap between authorization and APDU is rejected");
+            check(!new CardClient(mock).readProfile().provisioned()&&!new CardClient(replacement).readProfile().provisioned(),"card swap writes neither card");
         } finally{server.stop();backend.stop(0);Files.deleteIfExists(properties);}
     }
     static void persistence(String photo)throws Exception {

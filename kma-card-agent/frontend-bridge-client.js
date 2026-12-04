@@ -8,11 +8,27 @@ export class KmaCardAgentClient {
     backendBaseUrl = '',
     clientHeaderName = 'X-KMA-Bridge-Client',
     clientHeaderValue = 'kma-idp-web-v1',
+    authorizationProvider = null,
   } = {}) {
     this.agentBaseUrl = agentBaseUrl.replace(/\/$/, '');
     this.backendBaseUrl = backendBaseUrl.replace(/\/$/, '');
     this.clientHeaderName = clientHeaderName;
     this.clientHeaderValue = clientHeaderValue;
+    this.authorizationProvider = authorizationProvider;
+  }
+
+  async _agentHeaders(extraHeaders = {}) {
+    const headers = {
+      [this.clientHeaderName]: this.clientHeaderValue,
+      ...extraHeaders,
+    };
+    if (this.authorizationProvider) {
+      const token = await this.authorizationProvider();
+      if (typeof token === 'string' && token.trim()) {
+        headers.Authorization = token.startsWith('Bearer ') ? token : `Bearer ${token}`;
+      }
+    }
+    return headers;
   }
 
   async checkHealth() {
@@ -26,7 +42,7 @@ export class KmaCardAgentClient {
   async readCardIdentity() {
     const res = await fetch(`${this.agentBaseUrl}/card/identity`, {
       method: 'GET',
-      headers: { [this.clientHeaderName]: this.clientHeaderValue },
+      headers: await this._agentHeaders(),
       cache: 'no-store',
     });
     return this._parseJson(res);
@@ -35,7 +51,7 @@ export class KmaCardAgentClient {
   async readCardProfile() {
     const res = await fetch(`${this.agentBaseUrl}/card/profile`, {
       method: 'GET',
-      headers: { [this.clientHeaderName]: this.clientHeaderValue },
+      headers: await this._agentHeaders(),
       cache: 'no-store',
     });
     return this._parseJson(res);
@@ -44,10 +60,9 @@ export class KmaCardAgentClient {
   async signChallenge(payloadBase64, pin) {
     const res = await fetch(`${this.agentBaseUrl}/card/sign`, {
       method: 'POST',
-      headers: {
+      headers: await this._agentHeaders({
         'Content-Type': 'application/json',
-        [this.clientHeaderName]: this.clientHeaderValue,
-      },
+      }),
       body: JSON.stringify({ payload: payloadBase64, pin }),
       cache: 'no-store',
     });
@@ -57,10 +72,9 @@ export class KmaCardAgentClient {
   async changePin(currentPin, newPin) {
     const res = await fetch(`${this.agentBaseUrl}/card/change-pin`, {
       method: 'POST',
-      headers: {
+      headers: await this._agentHeaders({
         'Content-Type': 'application/json',
-        [this.clientHeaderName]: this.clientHeaderValue,
-      },
+      }),
       body: JSON.stringify({ currentPin, newPin }),
       cache: 'no-store',
     });
@@ -73,10 +87,9 @@ export class KmaCardAgentClient {
   async resetCard({ adminPuk, initialPin }) {
     const res = await fetch(`${this.agentBaseUrl}/card/reset`, {
       method: 'POST',
-      headers: {
+      headers: await this._agentHeaders({
         'Content-Type': 'application/json',
-        [this.clientHeaderName]: this.clientHeaderValue,
-      },
+      }),
       body: JSON.stringify({ adminPuk, initialPin }),
       cache: 'no-store',
     });
@@ -89,10 +102,9 @@ export class KmaCardAgentClient {
   async provisionProfile({ adminPuk, userCode, fullName, orgUnit = '', issuedAt = new Date().toISOString() }) {
     const res = await fetch(`${this.agentBaseUrl}/card/provision`, {
       method: 'POST',
-      headers: {
+      headers: await this._agentHeaders({
         'Content-Type': 'application/json',
-        [this.clientHeaderName]: this.clientHeaderValue,
-      },
+      }),
       body: JSON.stringify({ adminPuk, userCode, fullName, orgUnit, issuedAt }),
       cache: 'no-store',
     });
@@ -100,30 +112,26 @@ export class KmaCardAgentClient {
   }
 
   /**
-   * Luồng đăng nhập tập trung: đọc Card ID -> xin challenge Backend -> ký tại Agent -> verify tại Backend.
+   * Agent starts the backend challenge and signs it locally before backend verification.
    */
   async loginWithSmartCard({ username, pin }) {
-    const identity = await this.readCardIdentity();
-
-    const challengeRes = await fetch(`${this.backendBaseUrl}/api/v1/auth/smart-card/challenge`, {
+    const signedRes = await fetch(`${this.agentBaseUrl}/card/login`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({
-        username,
-        cardIdentifier: identity.cardIdentifier,
-      }),
+      headers: {
+        'Content-Type': 'application/json',
+        [this.clientHeaderName]: this.clientHeaderValue,
+      },
+      body: JSON.stringify({ username, pin }),
+      cache: 'no-store',
     });
-    const challenge = await this._parseJson(challengeRes);
-
-    const signed = await this.signChallenge(challenge.payload, pin);
+    const signed = await this._parseJson(signedRes);
 
     const verifyRes = await fetch(`${this.backendBaseUrl}/api/v1/auth/smart-card/verify`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
       body: JSON.stringify({
-        challengeId: challenge.challengeId,
+        challengeId: signed.challengeId,
         signature: signed.signature,
       }),
     });
@@ -138,7 +146,7 @@ export class KmaCardAgentClient {
    * 4. Trả về bộ dữ liệu để Admin UI gửi lên Backend (gán thẻ mới + thu hồi thẻ cũ)
    */
   async resetAndProvisionCard({ adminPuk, initialPin, userCode, fullName, orgUnit }) {
-    const previousIdentity = await this.readCardIdentity().catch(() => null);
+    const previousIdentity = await this.readCardIdentity();
     const newIdentity = await this.resetCard({ adminPuk, initialPin });
     const provisionedProfile = await this.provisionProfile({
       adminPuk,
@@ -154,15 +162,30 @@ export class KmaCardAgentClient {
   }
 
   async _parseJson(res) {
-    const data = await res.json().catch(() => ({}));
+    let data;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+
+    const isObject = data !== null && typeof data === 'object' && !Array.isArray(data);
     if (!res.ok) {
-      const err = new Error(data.message || `HTTP ${res.status}`);
+      const err = new Error((isObject && data.message) || `HTTP ${res.status}`);
       err.status = res.status;
-      err.errorCode = data.errorCode || 'REQUEST_FAILED';
-      err.statusWord = data.statusWord || null;
-      err.remainingTries = data.remainingTries ?? null;
+      err.errorCode = (isObject && data.errorCode) || 'REQUEST_FAILED';
+      err.statusWord = (isObject && data.statusWord) || null;
+      err.remainingTries = (isObject && data.remainingTries) ?? null;
       throw err;
     }
+
+    if (!isObject || Object.keys(data).length === 0) {
+      const err = new Error(`Invalid JSON response (HTTP ${res.status})`);
+      err.status = res.status;
+      err.errorCode = 'INVALID_AGENT_RESPONSE';
+      throw err;
+    }
+
     return data;
   }
 }

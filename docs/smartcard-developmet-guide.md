@@ -253,8 +253,8 @@ Trong mô hình này, `/bridge/card/*` được xử lý ở client, còn `/api/
 Trên server:
 
 1. Chạy database/backend bằng Docker Compose như hiện tại.
-2. Cấu hình Nginx với hostname mà máy client phân giải được và certificate TLS được cả browser lẫn truststore của JRE trên client tin cậy. `smartcart.local` chỉ dùng được nếu DNS/hosts trong mạng thử nghiệm đã khai báo; không mặc định phân giải được qua Internet.
-3. Chỉ mở HTTPS Nginx cho client; không public trực tiếp cổng backend `8080`. Giữ DB và backend port theo cấu hình triển khai hiện tại.
+2. Với mạng LAN hiện tại, ánh xạ `smartcart.local` tới IP LAN của server (`192.168.119.146`) trong DNS/hosts trên từng client. Tin cậy certificate tự ký `/etc/nginx/ssl/smartcart.local.crt` trên các client; certificate này không hợp lệ khi truy cập trực tiếp bằng IP.
+3. Virtual host HTTPS của Nginx chỉ cho phép loopback và subnet LAN `192.168.119.0/24`; HTTP chỉ chuyển hướng sang HTTPS. Nginx chuyển tiếp FE tới `127.0.0.1:8788` và BE tới `127.0.0.1:18080`. Không public trực tiếp cổng backend hoặc database.
 4. Kiểm tra từ workstation: `GET https://<idp-host>/api/v1/health` trả `200`.
 
 Trên mỗi workstation Windows có reader:

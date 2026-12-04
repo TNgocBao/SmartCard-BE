@@ -13,6 +13,7 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import javax.swing.JOptionPane;
 import javax.swing.JPasswordField;
@@ -27,6 +28,16 @@ import javax.swing.JPasswordField;
 public final class LocalBridgeServer {
 
     private static final int MAX_BODY_BYTES = 16 * 1024;
+    private static final Set<String> ROUTES = Set.of(
+            "/health",
+            "/card/identity",
+            "/card/sign",
+            "/card/change-pin",
+            "/card/reset",
+            "/card/provision",
+            "/card/profile",
+            "/cards",
+            "/card/login");
 
     private final AgentConfig config;
     private final CardClient cardClient;
@@ -37,12 +48,15 @@ public final class LocalBridgeServer {
     private static CardClient client(HttpExchange exchange) {
         return (CardClient)exchange.getAttribute("authorizedCard");
     }
+    private static String authorizedCardIdentifier(HttpExchange exchange) {
+        return (String)exchange.getAttribute("authorizedCardIdentifier");
+    }
 
     public LocalBridgeServer(AgentConfig config, CardClient cardClient) {
         this(config,cardClient,java.util.List.of(),()->new CardClient(new InMemorySimulatorTransport(),config.getAppletAid()));
     }
     public LocalBridgeServer(AgentConfig config,CardClient cardClient,java.util.List<CardClient> restored,java.util.function.Supplier<CardClient> factory) {
-        this(config,cardClient,restored,factory,new AgentBackend(System.getenv().getOrDefault("KMA_AGENT_API_BASE_URL","http://127.0.0.1:18080")));
+       this(config,cardClient,restored,factory,new AgentBackend(config.getBackendBaseUrl()));
     }
     LocalBridgeServer(AgentConfig config,CardClient cardClient,java.util.List<CardClient> restored,java.util.function.Supplier<CardClient> factory,AgentBackend backend) {
         this.config = config;
@@ -106,6 +120,12 @@ public final class LocalBridgeServer {
 
             applyCorsAndSecurityHeaders(exchange, hasOrigin ? origin : null);
 
+            String path=exchange.getRequestURI().getPath();
+            if(!ROUTES.contains(path)) {
+                sendError(exchange, new CardOperationException("ROUTE_NOT_FOUND", 404, "Không tìm thấy endpoint."));
+                return;
+            }
+
             if ("OPTIONS".equalsIgnoreCase(exchange.getRequestMethod())) {
                 exchange.sendResponseHeaders(204, -1);
                 return;
@@ -121,7 +141,6 @@ public final class LocalBridgeServer {
                 }
             }
 
-            String path=exchange.getRequestURI().getPath();
             if(requireClientHeader&&!path.equals("/card/login")) {
                 var view=backend.view(exchange.getRequestHeaders().getFirst("Authorization"));
                 exchange.setAttribute("cardView",view);
@@ -134,7 +153,12 @@ public final class LocalBridgeServer {
                         view.put("inventoryRead","false");
                     }
                     CardClient selected;
-                    if(inventory!=null)selected=inventory.resolve(view,id,management);
+                    String authorizedCardId;
+                    if(inventory!=null) {
+                        selected=inventory.resolve(view,id,management);
+                        authorizedCardId=selected.readIdentity().cardIdentifier();
+                        if(id!=null&&!id.equals(authorizedCardId))throw new CardOperationException("CARD_CHANGED",409,"Thẻ đã thay đổi.");
+                    }
                     else {
                         boolean admin="true".equals(view.get("inventoryRead"));
                         String actual=cardClient.readIdentity().cardIdentifier();
@@ -142,8 +166,10 @@ public final class LocalBridgeServer {
                             throw new CardOperationException("CARD_ACCESS_DENIED",403,"Bạn chưa được cấp thẻ này.");
                         if(id!=null&&!id.equals(actual))throw new CardOperationException("CARD_CHANGED",409,"Thẻ đã thay đổi.");
                         selected=cardClient;
+                        authorizedCardId=actual;
                     }
                     exchange.setAttribute("authorizedCard",selected);
+                    exchange.setAttribute("authorizedCardIdentifier",authorizedCardId);
                 }
             }
             handler.handle(exchange);
@@ -172,7 +198,7 @@ public final class LocalBridgeServer {
 
     private void handleIdentity(HttpExchange exchange) throws IOException, CardOperationException {
         requireMethod(exchange, "GET");
-        CardClient.CardIdentity id = client(exchange).readIdentity();
+        CardClient.CardIdentity id = client(exchange).readIdentity(authorizedCardIdentifier(exchange));
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("cardIdentifier", id.cardIdentifier());
         body.put("publicKeySpki", id.publicKeySpki());
@@ -195,7 +221,7 @@ public final class LocalBridgeServer {
         }
 
         try {
-            String signatureBase64 = client(exchange).signChallenge(payload, pinChars);
+            String signatureBase64 = client(exchange).signChallenge(payload, pinChars,authorizedCardIdentifier(exchange));
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("signature", signatureBase64);
             body.put("algorithm", "SHA256withRSA");
@@ -216,7 +242,7 @@ public final class LocalBridgeServer {
         char[] currentPin = currentPinStr == null ? null : currentPinStr.toCharArray();
         char[] newPin = newPinStr == null ? null : newPinStr.toCharArray();
         try {
-            client(exchange).changePin(currentPin, newPin);
+            client(exchange).changePin(currentPin, newPin,authorizedCardIdentifier(exchange));
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("status", "PIN_CHANGED");
             sendJson(exchange, 200, body);
@@ -238,7 +264,7 @@ public final class LocalBridgeServer {
         char[] initialPin = initialPinStr == null ? null : initialPinStr.toCharArray();
 
         try {
-            CardClient.CardIdentity newIdentity = client(exchange).resetCard(adminPuk, initialPin);
+            CardClient.CardIdentity newIdentity = client(exchange).resetCard(adminPuk, initialPin,authorizedCardIdentifier(exchange));
             if(inventory!=null)inventory.refreshed(client(exchange));
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("status", "CARD_RESET");
@@ -277,14 +303,13 @@ public final class LocalBridgeServer {
                     var profile=client(exchange).provisionProfile(adminPuk,userCode,fullName,orgUnit,issuedAt,photo,percent->{
                         try { writeEvent(exchange,Map.of("type","progress","percent",percent)); }
                         catch(IOException e){throw new java.io.UncheckedIOException(e);}
-                    });
+                    },authorizedCardIdentifier(exchange));
                     writeEvent(exchange,Map.of("type","result","data",profileBody(profile)));
                 } catch(CardOperationException e){writeEvent(exchange,Map.of("type","error","errorCode",e.getErrorCode()));}
                 catch(java.io.UncheckedIOException e){return;}
-                catch(Exception e){writeEvent(exchange,Map.of("type","error","errorCode","PHOTO_TRANSFER_INTERRUPTED"));}
                 return;
             }
-            CardClient.UserProfile profile = client(exchange).provisionProfile(adminPuk, userCode, fullName, orgUnit, issuedAt,photo,null);
+            CardClient.UserProfile profile = client(exchange).provisionProfile(adminPuk, userCode, fullName, orgUnit, issuedAt,photo,null,authorizedCardIdentifier(exchange));
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("status", "PROVISIONED");
             body.put("provisioned", profile.provisioned());
@@ -301,7 +326,7 @@ public final class LocalBridgeServer {
 
     private void handleReadProfile(HttpExchange exchange) throws IOException, CardOperationException {
         requireMethod(exchange, "GET");
-        CardClient.UserProfile profile = client(exchange).readProfile();
+        CardClient.UserProfile profile = client(exchange).readProfile(authorizedCardIdentifier(exchange));
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("provisioned", profile.provisioned());
         body.put("userCode", profile.userCode());
@@ -338,12 +363,13 @@ public final class LocalBridgeServer {
         var challenge=backend.start(username);
         String id=challenge.get("cardSelector");
         CardClient selected=inventory==null?cardClient:inventory.loginCard(id);
-        if(!id.equals(VirtualCardInventory.selector(selected.readIdentity().cardIdentifier())))throw new CardOperationException("CARD_NOT_AVAILABLE",404,"Thẻ đã cấp chưa được kết nối.");
+        CardClient.CardIdentity identity=selected.readIdentity();
+        if(!id.equals(VirtualCardInventory.selector(identity.cardIdentifier())))throw new CardOperationException("CARD_NOT_AVAILABLE",404,"Thẻ đã cấp chưa được kết nối.");
         char[] pin=config.getPinMode()==AgentConfig.PinMode.NATIVE_DIALOG
             ?promptNativeSecret("Nhập PIN để đăng nhập bằng thẻ:")
             :body.getOrDefault("pin","").toCharArray();
         try {
-            String signature=selected.signChallenge(challenge.get("payload"),pin);
+            String signature=selected.signChallenge(challenge.get("payload"),pin,identity.cardIdentifier());
             sendJson(exchange,200,Map.of("signature",signature,"challengeId",challenge.get("challengeId")));
         } finally { Arrays.fill(pin,'\0'); }
     }

@@ -13,21 +13,41 @@ if (-not $NeedsBuild) {
     $NeedsBuild = @($BuildInputs | Where-Object { $_.LastWriteTimeUtc -gt $JarUpdated }).Count -gt 0
 }
 if ($NeedsBuild) {
-    Write-Host "[RUN] JAR chưa có hoặc mã nguồn đã thay đổi, tự động build lại agent..."
+    Write-Host "[RUN] JAR is missing or source changed; rebuilding agent..."
     & $BuildScript
 }
 
-# Nạp socketprovider.jar của Oracle để chế độ SIMULATOR kết nối được tới jcsl.exe.
+# Load Oracle socketprovider.jar so SIMULATOR can connect to jcsl.exe.
 $SimHome = $env:JC_HOME_SIMULATOR
 if (-not $SimHome) { $SimHome = 'D:\SmartCard\simulator' }
 $ProviderJar = Join-Path $SimHome 'client\COMService\socketprovider.jar'
 $JavaArgs = @()
 if (Test-Path $ProviderJar) {
-    Write-Host "[RUN] Nạp Oracle socket provider: $ProviderJar"
+    Write-Host "[RUN] Loading Oracle socket provider: $ProviderJar"
     $JavaArgs += @('--module-path', $ProviderJar, '--add-modules', 'ALL-MODULE-PATH')
 } else {
-    Write-Warning "[RUN] KHÔNG tìm thấy $ProviderJar — chế độ SIMULATOR sẽ báo SIMULATOR_PROVIDER_MISSING."
-    Write-Warning "[RUN] Đặt JC_HOME_SIMULATOR trỏ đúng thư mục cài Java Card Simulator (ví dụ D:\SmartCard\simulator)."
+    Write-Warning "[RUN] Could not find $ProviderJar; SIMULATOR mode will report SIMULATOR_PROVIDER_MISSING."
+    Write-Warning "[RUN] Set JC_HOME_SIMULATOR to the Java Card Simulator installation directory (for example D:\SmartCard\simulator)."
+}
+
+$BackendCertPath = Join-Path $Root 'smartcart.local.crt'
+if (Test-Path -LiteralPath $BackendCertPath) {
+    $TrustStorePath = Join-Path $Root 'target\smartcart-truststore.p12'
+    $TrustStorePassword = 'changeit'
+    if (Test-Path -LiteralPath $TrustStorePath) {
+        Remove-Item -LiteralPath $TrustStorePath -Force
+    }
+    & keytool -importcert -noprompt -alias smartcart-local -file $BackendCertPath `
+        -keystore $TrustStorePath -storetype PKCS12 -storepass $TrustStorePassword
+    if ($LASTEXITCODE -ne 0) { throw "Could not create backend TLS trust store from $BackendCertPath." }
+    Write-Host "[RUN] Trusting backend certificate: $BackendCertPath"
+    $JavaArgs += @(
+        "-Djavax.net.ssl.trustStore=$TrustStorePath",
+        '-Djavax.net.ssl.trustStoreType=PKCS12',
+        "-Djavax.net.ssl.trustStorePassword=$TrustStorePassword"
+    )
+} else {
+    Write-Warning "[RUN] Backend certificate not found at $BackendCertPath; using the JDK default trust store."
 }
 
 & java @JavaArgs -jar $JarPath $ConfigPath

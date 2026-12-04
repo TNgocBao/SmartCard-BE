@@ -9,3 +9,6 @@ services:
   backend:
     ports: !override
       - "127.0.0.1:18080:8080"
+  web:
+    ports: !override
+      - "127.0.0.1:8788:8787"

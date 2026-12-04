@@ -30,7 +30,7 @@ public class AccountService {
     @Transactional public Map<String,Object> enroll(String actor,String accountId,String cardId,String publicKey,String transport) {
         repository.lockAccount(accountId);
         var a=repository.findAccountById(accountId);
-        if(!Set.of("PENDING_ACTIVATION","ACTIVE").contains(a.get("status"))) throw new ApiException(409,"ACCOUNT_NOT_ENROLLABLE");
+        if(!Set.of("PENDING_ACTIVATION","ACTIVE").contains(a.get("status")) || Boolean.TRUE.equals(a.get("is_locked"))) throw new ApiException(409,"ACCOUNT_NOT_ENROLLABLE");
         if(!Set.of("SIMULATOR","PCSC").contains(transport) || (!simulator && !"PCSC".equals(transport))) throw new ApiException(400,"INVALID_TRANSPORT");
         if(repository.hasActiveSmartCard(accountId)) throw new ApiException(409,"ACCOUNT_ALREADY_HAS_ACTIVE_CARD");
         repository.requireUnusedCard(cardId);

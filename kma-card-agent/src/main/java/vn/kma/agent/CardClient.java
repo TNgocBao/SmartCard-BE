@@ -1,6 +1,9 @@
 package vn.kma.agent;
 
 import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyFactory;
 import java.security.MessageDigest;
@@ -89,11 +92,17 @@ public final class CardClient {
     }
 
     public CardIdentity readIdentity() throws CardOperationException {
+        return readIdentity(null);
+    }
+
+    public CardIdentity readIdentity(String expectedCardIdentifier) throws CardOperationException {
         lock.lock();
         try {
             transport.connect();
             selectApplet();
-            return readIdentityConnected();
+            CardIdentity identity=readIdentityConnected();
+            requireExpectedCardIdentifier(expectedCardIdentifier,identity.cardIdentifier());
+            return identity;
         } finally {
             try {
                 transport.disconnect();
@@ -104,6 +113,10 @@ public final class CardClient {
     }
 
     public String signChallenge(String payloadBase64, char[] pinChars) throws CardOperationException {
+        return signChallenge(payloadBase64,pinChars,null);
+    }
+
+    public String signChallenge(String payloadBase64, char[] pinChars,String expectedCardIdentifier) throws CardOperationException {
         byte[] payload = null;
         byte[] pinBytes = null;
 
@@ -113,6 +126,7 @@ public final class CardClient {
             pinBytes = validateAndEncodePin(pinChars, "PIN");
             transport.connect();
             selectApplet();
+            requireCardIdentifierConnected(expectedCardIdentifier);
 
             sendAndExpectOk(buildApduWithData(CLA_KMA, INS_VERIFY_PIN, pinBytes, null), "VERIFY_PIN");
 
@@ -139,6 +153,10 @@ public final class CardClient {
     }
 
     public void changePin(char[] currentPinChars, char[] newPinChars) throws CardOperationException {
+        changePin(currentPinChars,newPinChars,null);
+    }
+
+    public void changePin(char[] currentPinChars, char[] newPinChars,String expectedCardIdentifier) throws CardOperationException {
         byte[] currentPin = null;
         byte[] newPin = null;
 
@@ -148,6 +166,7 @@ public final class CardClient {
             newPin = validateAndEncodePin(newPinChars, "PIN mới");
             transport.connect();
             selectApplet();
+            requireCardIdentifierConnected(expectedCardIdentifier);
 
             sendAndExpectOk(buildApduWithData(CLA_KMA, INS_VERIFY_PIN, currentPin, null), "VERIFY_PIN");
             sendAndExpectOk(buildApduWithData(CLA_KMA, INS_CHANGE_PIN, newPin, null), "CHANGE_PIN");
@@ -169,6 +188,10 @@ public final class CardClient {
      * Yêu cầu Admin PUK hợp lệ (INS 44) trước khi gọi INS 50.
      */
     public CardIdentity resetCard(char[] adminPukChars, char[] initialPinChars) throws CardOperationException {
+        return resetCard(adminPukChars,initialPinChars,null);
+    }
+
+    public CardIdentity resetCard(char[] adminPukChars, char[] initialPinChars,String expectedCardIdentifier) throws CardOperationException {
         byte[] pukBytes = null;
         byte[] initialPin = null;
 
@@ -178,6 +201,7 @@ public final class CardClient {
             initialPin = validateAndEncodePin(initialPinChars, "PIN khởi tạo");
             transport.connect();
             selectApplet();
+            requireCardIdentifierConnected(expectedCardIdentifier);
 
             sendAndExpectOk(buildApduWithData(CLA_KMA, INS_VERIFY_ADMIN_PUK, pukBytes, null), "VERIFY_ADMIN_PUK");
             sendAndExpectOk(buildApduWithData(CLA_KMA, INS_RESET_CARD, initialPin, null), "RESET_CARD");
@@ -206,10 +230,14 @@ public final class CardClient {
                                         String fullName,
                                         String orgUnit,
                                         String issuedAt) throws CardOperationException {
-        return provisionProfile(adminPukChars,userCode,fullName,orgUnit,issuedAt,null,null);
+        return provisionProfile(adminPukChars,userCode,fullName,orgUnit,issuedAt,null,null,null);
     }
 
     public UserProfile provisionProfile(char[] adminPukChars,String userCode,String fullName,String orgUnit,String issuedAt,String photoBase64,java.util.function.IntConsumer progress) throws CardOperationException {
+        return provisionProfile(adminPukChars,userCode,fullName,orgUnit,issuedAt,photoBase64,progress,null);
+    }
+
+    public UserProfile provisionProfile(char[] adminPukChars,String userCode,String fullName,String orgUnit,String issuedAt,String photoBase64,java.util.function.IntConsumer progress,String expectedCardIdentifier) throws CardOperationException {
         byte[] photo=null;
         byte[] pukBytes = null;
         byte[] profileBytes = null;
@@ -221,11 +249,13 @@ public final class CardClient {
             profileBytes = encodeProfilePayload(userCode, fullName, orgUnit, issuedAt);
             transport.connect();
             selectApplet();
+            requireCardIdentifierConnected(expectedCardIdentifier);
 
             byte[] info=portraitInfo();
-            if(photo!=null&&(info==null||PortraitData.u16(info,3)<8192))throw new CardOperationException(info==null?"APPLET_UPDATE_REQUIRED":"CARD_MEMORY_INSUFFICIENT",409,"Cần cập nhật applet hoặc kiểm tra bộ nhớ thẻ.");
-            if(info!=null&&PortraitData.u16(info,3)>=8192) {
-                if(photo==null&&PortraitData.u16(info,1)>0)photo=PortraitData.photo(readBundle(info));
+            boolean portraitStorageAvailable=info!=null&&PortraitData.u16(info,3)>=8192;
+            if(photo!=null&&!portraitStorageAvailable)throw new CardOperationException(info==null?"APPLET_UPDATE_REQUIRED":"CARD_MEMORY_INSUFFICIENT",409,"Cần cập nhật applet hoặc kiểm tra bộ nhớ thẻ.");
+            if(portraitStorageAvailable&&photo==null&&PortraitData.u16(info,1)>0)photo=PortraitData.photo(readBundle(info));
+            if(portraitStorageAvailable&&photo!=null) {
                 byte[] bundle=PortraitData.bundle(profileBytes,photo);
                 sendAndExpectOk(buildApduWithData(CLA_KMA, INS_VERIFY_ADMIN_PUK, pukBytes, null), "VERIFY_ADMIN_PUK");
                 writeBundle(bundle,progress);
@@ -259,10 +289,15 @@ public final class CardClient {
      * Đọc metadata cơ bản của user đang lưu trên thẻ (chỉ dùng để hiển thị/đối chiếu, không dùng để phân quyền).
      */
     public UserProfile readProfile() throws CardOperationException {
+        return readProfile(null);
+    }
+
+    public UserProfile readProfile(String expectedCardIdentifier) throws CardOperationException {
         lock.lock();
         try {
             transport.connect();
             selectApplet();
+            requireCardIdentifierConnected(expectedCardIdentifier);
             return readProfileConnected();
         } finally {
             try {
@@ -274,13 +309,7 @@ public final class CardClient {
     }
 
     private CardIdentity readIdentityConnected() throws CardOperationException {
-        byte[] cardIdBytes = sendAndExpectOk(
-                new byte[] { CLA_KMA, INS_GET_CARD_ID, 0x00, 0x00, 0x10 }, "GET_CARD_ID");
-        if (cardIdBytes.length != 16) {
-            throw new CardOperationException(
-                    "INVALID_CARD_ID", 502,
-                    "Card ID trả về phải đúng 16 byte, nhận được: " + cardIdBytes.length);
-        }
+        String cardIdentifier=readCardIdentifierConnected();
 
         byte[] modulus = sendAndExpectOk(
                 new byte[] { CLA_KMA, INS_GET_MODULUS, 0x00, 0x00, 0x00 }, "GET_MODULUS");
@@ -293,7 +322,8 @@ public final class CardClient {
         byte[] exponent = sendAndExpectOk(
                 new byte[] { CLA_KMA, INS_GET_EXPONENT, 0x00, 0x00, 0x08 }, "GET_EXPONENT");
         if (exponent.length == 0) {
-            throw new CardOperationException("INVALID_EXPONENT", 502, "RSA exponent rỗng.");
+            throw new CardOperationException(
+                    "INVALID_EXPONENT", 502, "RSA exponent rỗng.");
         }
 
         byte[] spkiDer = encodeRsaSpkiDer(modulus, exponent);
@@ -301,11 +331,32 @@ public final class CardClient {
         String fingerprint = sha256Hex(spkiDer);
 
         return new CardIdentity(
-                toUpperHex(cardIdBytes),
+                cardIdentifier,
                 spkiBase64,
                 fingerprint,
                 transport.transportType()
         );
+    }
+
+    private String readCardIdentifierConnected() throws CardOperationException {
+        byte[] cardIdBytes=sendAndExpectOk(
+                new byte[] { CLA_KMA, INS_GET_CARD_ID, 0x00, 0x00, 0x10 }, "GET_CARD_ID");
+        if(cardIdBytes.length!=16) {
+            throw new CardOperationException(
+                    "INVALID_CARD_ID",502,
+                    "Card ID trả về phải đúng 16 byte, nhận được: "+cardIdBytes.length);
+        }
+        return toUpperHex(cardIdBytes);
+    }
+
+    private void requireCardIdentifierConnected(String expectedCardIdentifier) throws CardOperationException {
+        if(expectedCardIdentifier!=null)requireExpectedCardIdentifier(expectedCardIdentifier,readCardIdentifierConnected());
+    }
+
+    private static void requireExpectedCardIdentifier(String expectedCardIdentifier,String actualCardIdentifier) throws CardOperationException {
+        if(expectedCardIdentifier!=null&&!expectedCardIdentifier.equals(actualCardIdentifier)) {
+            throw new CardOperationException("CARD_CHANGED",409,"Thẻ đã thay đổi trong khi thao tác.");
+        }
     }
 
     private UserProfile readProfileConnected() throws CardOperationException {
@@ -314,9 +365,29 @@ public final class CardClient {
             byte[] bundle=readBundle(info);photo=PortraitData.photo(bundle);
             data=Arrays.copyOfRange(bundle,2,2+PortraitData.u16(bundle,0));
         } else data=sendAndExpectOk(new byte[]{CLA_KMA,INS_READ_PROFILE,0,0,0},"READ_PROFILE");
-        if(data.length==0)return new UserProfile(false,"","","","",null);
-        String[] parts=new String(data,StandardCharsets.UTF_8).split("\\|",-1);
-        return new UserProfile(true,parts.length>0?parts[0]:"",parts.length>1?parts[1]:"",parts.length>2?parts[2]:"",parts.length>3?parts[3]:"",photo==null||photo.length==0?null:Base64.getEncoder().encodeToString(photo));
+        if(data.length==0){
+            if(photo!=null&&photo.length>0)throw invalidProfileData();
+            return new UserProfile(false,"","","","",null);
+        }
+        if(data.length>MAX_PROFILE_BYTES)throw invalidProfileData();
+        String decoded;
+        try {
+            decoded=StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(data)).toString();
+        } catch(CharacterCodingException e) {
+            throw invalidProfileData(e);
+        }
+        String[] parts=decoded.split("\\|",-1);
+        if(parts.length!=4||parts[0].isBlank()||parts[1].isBlank())throw invalidProfileData();
+        return new UserProfile(true,parts[0],parts[1],parts[2],parts[3],photo==null||photo.length==0?null:Base64.getEncoder().encodeToString(photo));
+    }
+    private static CardOperationException invalidProfileData() {
+        return new CardOperationException("CARD_DATA_INVALID",502,"Dữ liệu hồ sơ trên thẻ không đúng định dạng.");
+    }
+    private static CardOperationException invalidProfileData(Throwable cause) {
+        return new CardOperationException("CARD_DATA_INVALID",502,"Dữ liệu hồ sơ trên thẻ không đúng định dạng.",cause);
     }
     private byte[] portraitInfo() throws CardOperationException {
         try {

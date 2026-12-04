@@ -30,6 +30,7 @@ public final class AgentConfig {
 
     private final String host;
     private final int port;
+    private final String backendBaseUrl;
     private final Set<String> allowedOrigins;
     private final String clientHeader;
     private final TransportMode transportMode;
@@ -48,6 +49,8 @@ public final class AgentConfig {
         if (this.port < 1024 || this.port > 65535) {
             throw new IllegalArgumentException("agent.port phải nằm trong khoảng 1024..65535");
         }
+        this.backendBaseUrl = getProp(props, "agent.backendBaseUrl", "KMA_AGENT_API_BASE_URL",
+                "http://127.0.0.1:18080").trim();
 
         String originsRaw = getProp(props, "agent.allowedOrigins", "KMA_AGENT_ALLOWED_ORIGINS",
                 "https://idp.kma.edu.vn,http://localhost:3000,http://localhost:5173");
@@ -70,8 +73,17 @@ public final class AgentConfig {
         this.transportMode = TransportMode.valueOf(
                 getProp(props, "agent.transport", "KMA_AGENT_TRANSPORT", "MOCK").trim().toUpperCase());
         this.simulatorHost = getProp(props, "simulator.host", "KMA_SIMULATOR_HOST", "127.0.0.1").trim();
+        if (this.simulatorHost.isEmpty()) {
+            throw new IllegalArgumentException("simulator.host không được để trống");
+        }
         this.simulatorPort = Integer.parseInt(getProp(props, "simulator.port", "KMA_SIMULATOR_PORT", "9025").trim());
+        if (this.simulatorPort < 1 || this.simulatorPort > 65535) {
+            throw new IllegalArgumentException("simulator.port phải nằm trong khoảng 1..65535");
+        }
         this.simulatorTimeoutMs = Integer.parseInt(getProp(props, "simulator.timeoutMs", "KMA_SIMULATOR_TIMEOUT_MS", "5000").trim());
+        if (this.simulatorTimeoutMs < 1) {
+            throw new IllegalArgumentException("simulator.timeoutMs phải lớn hơn 0");
+        }
         this.pcscReaderFilter = getProp(props, "pcsc.readerFilter", "KMA_PCSC_READER_FILTER", "").trim();
         this.pinMode = PinMode.valueOf(
                 getProp(props, "agent.pinMode", "KMA_AGENT_PIN_MODE", "REQUEST_BODY").trim().toUpperCase());
@@ -131,6 +143,7 @@ public final class AgentConfig {
 
     public String getHost() { return host; }
     public int getPort() { return port; }
+    public String getBackendBaseUrl() { return backendBaseUrl; }
     public Set<String> getAllowedOrigins() { return allowedOrigins; }
     public String getClientHeader() { return clientHeader; }
     public TransportMode getTransportMode() { return transportMode; }

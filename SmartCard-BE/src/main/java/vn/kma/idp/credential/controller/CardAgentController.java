@@ -39,11 +39,13 @@ public class CardAgentController {
         return result;
     }
     @GetMapping("/api/v1/smart-cards/assignable-accounts")
-    public Map<String,Object> accounts(@AuthenticationPrincipal UserPrincipal user,@RequestParam(defaultValue="0") int page){
+    public Map<String,Object> accounts(@AuthenticationPrincipal UserPrincipal user,@RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="false") boolean includeExistingCard){
         access.require(user,"card.manage");
         if(page<0||page>10000)throw new ApiException(400,"INVALID_PAGE");
-        return Map.of("data",db.jdbc.queryForList("SELECT id,username,status FROM account ORDER BY username,id LIMIT 100 OFFSET ?",page*100),
-            "totalElements",db.jdbc.queryForObject("SELECT COUNT(*) FROM account",Long.class));
+        String eligible=" FROM account a WHERE a.status IN ('PENDING_ACTIVATION','ACTIVE') AND a.is_locked=false";
+        if(!includeExistingCard)eligible+=" AND NOT EXISTS (SELECT 1 FROM credential c WHERE c.account_id=a.id AND c.credential_type='SMART_CARD' AND c.status='ACTIVE')";
+        return Map.of("data",db.jdbc.queryForList("SELECT a.id,a.username,a.status"+eligible+" ORDER BY a.username,a.id LIMIT 100 OFFSET ?",page*100),
+            "totalElements",db.jdbc.queryForObject("SELECT COUNT(*)"+eligible,Long.class));
     }
     public record LoginStart(@NotBlank @Size(max=128) String username) {}
     @PostMapping("/api/v1/auth/smart-card/start")

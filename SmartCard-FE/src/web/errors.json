@@ -2,7 +2,7 @@
   "CARD_AGENT_REQUIRED": "Dùng Card Agent để kiểm tra quyền truy cập thẻ.",
   "CARD_ACCESS_DENIED": "Bạn chưa được cấp thẻ này hoặc thẻ đã bị thu hồi.",
   "CARD_NOT_ASSIGNED": "Bạn chưa được cấp thẻ.",
-  "CARD_AUTHORIZATION_UNAVAILABLE": "Không kết nối được backend để kiểm tra quyền thẻ.",
+  "CARD_AUTHORIZATION_UNAVAILABLE": "Local Card Agent không xác nhận được quyền với backend. Kiểm tra agent.backendBaseUrl/KMA_AGENT_API_BASE_URL, DNS, TLS của JDK và nhật ký Agent.",
   "MOCK_REQUIRED": "Kho thẻ chỉ khả dụng trong chế độ MOCK.",
   "DUPLICATE_CARD_ID": "Trùng mã thẻ. Hãy thử tạo lại.",
   "CARD_TRANSPORT_MISMATCH": "Đầu đọc đã chọn không khớp chế độ của NFC Agent. Hãy kiểm tra cấu hình agent và chọn lại.",

@@ -70,6 +70,13 @@ class SmartCardAssignmentTest {
         assertEquals(1, active(first)); assertEquals(0, active(second));
     }
 
+    @Test void rejectsEnrollmentForLockedAccount() {
+        var locked = account("locked");
+        tx.executeWithoutResult(status -> db.jdbc.update("UPDATE account SET is_locked=true WHERE id=?", locked));
+        error("ACCOUNT_NOT_ENROLLABLE", () -> enroll(locked, "3".repeat(32)));
+        assertEquals(0, active(locked));
+    }
+
     @Test void replacementWithoutOldIdentifierRevokesOldAndKeepsHistory() throws Exception {
         var account = account("replace"); enroll(account, "1".repeat(32));
         var session = db.insert("idp_session", Map.of("account_id", account, "session_id_hash", "session", "status", "ACTIVE", "expires_at", "2099-01-01T00:00:00Z"));
