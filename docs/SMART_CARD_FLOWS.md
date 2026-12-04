@@ -1,5 +1,7 @@
 # Luồng thẻ SmartCard: mã nguồn, thuật toán và vận hành
 
+> Cập nhật 04/12/2026: luồng ảnh chân dung, APDU theo khối, bộ nhớ và kiểm chứng nằm tại [PORTRAIT_ON_CARD.md](PORTRAIT_ON_CARD.md). Agent hiện kiểm tra quyền thẻ với BE; MOCK có snapshot persistent. Các mục bên dưới được bổ sung theo thay đổi này.
+
 Đối chiếu mã nguồn ngày **03/12/2026** trong `D:\ATBM-SYSTEM\backend`.
 
 Tài liệu mô tả hành vi đang có trong code. Việc source hỗ trợ một chức năng không đồng nghĩa container đang chạy hoặc applet đã cài trên Oracle đã được cập nhật. Sau khi sửa BE/FE cần build lại; sau khi sửa applet cần build CAP và cài đúng phiên bản.
@@ -305,7 +307,7 @@ Luồng gán lần đầu `AccountService.enroll()` có bước kích hoạt tà
 
 ### 10.3 Giới hạn Oracle hiện tại
 
-Source `IdentityApplet.process()` hiện **chưa có `case 0x50`**. Vì vậy chưa có xử lý reset/re-key tương đương MOCK trong applet này; INS đó sẽ vào nhánh không hỗ trợ. Không khẳng định Oracle/thẻ thật chạy được toàn bộ quy trình reset chỉ dựa vào việc agent có endpoint `/card/reset`.
+Source `IdentityApplet.process()` hiện đã bổ sung `case 0x50` để reset/re-key và xóa cả ảnh theo cùng vòng đời hồ sơ. CAP đã build được, nhưng chưa chạy trên Oracle/thẻ thật. Applet đã cài trước đó cần cập nhật rõ ràng; endpoint ở agent không tự cập nhật firmware.
 
 Một applet khác đã cài trên Oracle có thể có hành vi khác; cần xác định đúng AID và source/CAP đã triển khai trước khi kết luận.
 
@@ -371,7 +373,7 @@ Các lệnh nghiệp vụ dùng CLA `80`, P1/P2 `00`; SELECT applet dùng lệnh
 | `40` | Xác minh PIN | `signChallenge()`, `changePin()` | `handleVerifyPin()` | `process`, `case 0x40`. |
 | `42` | Đổi PIN sau xác minh | `changePin()` | `handleChangePin()` | `process`, `case 0x42`. |
 | `44` | Xác minh PUK | `resetCard()`, `provisionProfile()` | `handleVerifyAdminPuk()` | `process`, `case 0x44`. |
-| `50` | Reset và sinh lại khóa | `resetCard()` | `handleResetAndRekey()` | **Chưa có trong source hiện tại.** |
+| `50` | Reset và sinh lại khóa | `resetCard()` | `handleResetAndRekey()` | `process`, `case 0x50`; đã bổ sung xóa ảnh và sinh lại khóa. |
 | `52` | Ghi hồ sơ, mã hóa AES | `provisionProfile()` | `handleWriteProfile()` | `process`, `case 0x52`. |
 | `54` | Đọc và giải mã hồ sơ | `readProfileConnected()` | `handleReadProfile()` | `process`, `case 0x54`. |
 
@@ -392,7 +394,7 @@ Các lệnh nghiệp vụ dùng CLA `80`, P1/P2 `00`; SELECT applet dùng lệnh
 
 Giá trị lab trong source MOCK: PIN ban đầu `123456`, Admin PUK `99999999`. Source applet hiện cũng khởi tạo hai giá trị này; thẻ/appet đã cài và đã đổi PIN có thể khác. PUK không phải mật khẩu admin web/MySQL.
 
-MOCK tạo khóa và Card ID mới mỗi lần agent khởi động. Database BE vẫn giữ ID/khóa công khai cũ; vì vậy khởi động lại MOCK không đồng nghĩa thẻ mới đã được đăng ký. Cần thu hồi/thay thẻ theo quy trình; không gán thêm để vượt quy tắc một thẻ ACTIVE.
+MOCK hiện lưu snapshot mã hóa AES-GCM tại `kma-card-agent/.local/mock-cards`, dùng khóa cục bộ và quyền truy cập theo chủ sở hữu. Khởi động lại cùng thư mục cấu hình sẽ khôi phục Card ID, khóa, PIN và hồ sơ/ảnh. Không xóa thư mục này nếu muốn giữ thẻ đã đăng ký. Thẻ RAM từ JAR cũ chưa có snapshot không thể tự khôi phục sau khi tiến trình cũ dừng.
 
 ## 15. Quyền thao tác và ranh giới kiểm soát
 
@@ -405,7 +407,7 @@ MOCK tạo khóa và Card ID mới mỗi lần agent khởi động. Database BE
 | Thu hồi | UI theo quyền quản lý | BE kiểm tra quyền, cập nhật trạng thái và phiên | Không cần thẻ hiện diện để thu hồi trên BE. |
 | Đăng nhập | Chọn tài khoản, thẻ và nhập PIN | Kiểm tra tài khoản, credential, chữ ký và chính sách MFA | Thẻ kiểm tra PIN, ký challenge. |
 
-UI ẩn nút không phải kiểm soát quyền hoàn chỉnh của agent. Agent hiện chưa nhận/xác minh danh tính và vai trò web cho thao tác ghi/reset; nó kiểm tra request loopback theo cấu hình và bí mật PIN/PUK. Tài liệu này không coi RBAC của BE tự động bao phủ các API local.
+UI ẩn nút không phải kiểm soát quyền hoàn chỉnh của agent. Agent hiện gọi `AgentBackend.view()` tới BE để xác nhận quyền/quan hệ sở hữu trước khi đọc, ghi hoặc reset; lớp `VirtualCardInventory.resolve()` thực thi quyền trên thẻ được chọn. Nạp hồ sơ/ảnh cần `card.manage` và PUK; đọc thẻ tuân theo quyền sở hữu hoặc `card.inventory.read`. Xem bảng phân quyền cập nhật trong tài liệu ảnh.
 
 ## 16. Kiểm soát demo và tìm lỗi theo tầng
 
@@ -434,7 +436,7 @@ UI ẩn nút không phải kiểm soát quyền hoàn chỉnh của agent. Agent
 | Gán thẻ bị từ chối | `AccountService.enroll()`, `hasActiveSmartCard()`, `requireUnusedCard()`, mã lỗi của BE. |
 | Chữ ký không hợp lệ | `cardSignIn()` → `signChallenge()` → `handleSign()`/applet `30` → `AuthService.verify()`; đối chiếu payload gốc và public key đăng ký. |
 | Reset xong nhưng BE chưa nhận | `pendingReprovision`, `retryReprovision()`, `doReprovision()`, `reprovision()`; giữ nguyên thẻ vừa reset. |
-| Oracle báo không hỗ trợ reset | Kiểm tra thiếu nhánh `0x50` trong `IdentityApplet.process()`; không đổi sang lỗi PIN/PUK để xử lý. |
+| Oracle báo không hỗ trợ reset | Kiểm tra CAP đang cài có phải bản đã hỗ trợ `0x50`/portrait hay không; không đổi sang lỗi PIN/PUK để xử lý. |
 | Build BE xong vẫn còn hành vi cũ | Xác nhận container đã được recreate từ image mới và Flyway áp dụng V10. |
 
 ### 16.3 Kiểm thử tham chiếu

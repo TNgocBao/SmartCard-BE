@@ -20,6 +20,16 @@ if ($LASTEXITCODE -ne 0) { throw 'Card agent test compilation failed.' }
 if ($LASTEXITCODE -ne 0) { throw 'Card lifecycle regression failed.' }
 & $java -cp $output vn.kma.agent.InventoryChecks
 if ($LASTEXITCODE -ne 0) { throw 'Card inventory access and lifecycle checks failed.' }
+$previousMockStore = $env:KMA_MOCK_STORE
+$env:KMA_MOCK_STORE = Join-Path $output ('portrait-' + [guid]::NewGuid().ToString('N'))
+try {
+    & $java -cp $output vn.kma.agent.PortraitChecks
+    if ($LASTEXITCODE -ne 0) { throw 'Portrait protocol, image validation or authorization checks failed.' }
+    & $java -cp $output vn.kma.agent.PortraitChecks write
+    if ($LASTEXITCODE -ne 0) { throw 'Portrait restart fixture failed.' }
+    & $java -cp $output vn.kma.agent.PortraitChecks read
+    if ($LASTEXITCODE -ne 0) { throw 'Portrait restart verification failed.' }
+} finally { $env:KMA_MOCK_STORE = $previousMockStore }
 foreach ($seed in $Seeds) {
     & $java -cp $output vn.kma.agent.CardMatrixChecks $report $seed
     if ($LASTEXITCODE -ne 0) { throw "Card matrix failed with seed $seed. Review $report" }

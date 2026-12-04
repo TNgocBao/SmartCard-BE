@@ -144,5 +144,17 @@
   "WEBAUTHN_STEP_UP_REQUIRED": "Xác thực lại bằng Passkey để tiếp tục.",
   "WRONG_LENGTH": "Dữ liệu gửi tới thẻ sai độ dài.",
   "INVALID_REQUEST_BODY": "Nội dung yêu cầu sai định dạng.",
-  "REQUEST_REJECTED": "Máy chủ từ chối yêu cầu."
+  "REQUEST_REJECTED": "Máy chủ từ chối yêu cầu.",
+  "PHOTO_INPUT_TOO_LARGE": "Ảnh vượt quá 5 MB.",
+  "PHOTO_TOO_LARGE": "Ảnh sau nén vượt quá 8 KiB. Hãy chọn ảnh khác.",
+  "PHOTO_INVALID": "Không đọc được ảnh.",
+  "PHOTO_DIMENSIONS": "Ảnh cần có kích thước 150 × 200 px.",
+  "PHOTO_PAYLOAD_INVALID": "Dữ liệu hồ sơ hoặc ảnh không hợp lệ.",
+  "PHOTO_TRANSFER_INTERRUPTED": "Kết nối thẻ bị gián đoạn. Hãy thử nạp lại.",
+  "PHOTO_TRANSFER_STATE": "Phiên truyền ảnh không hợp lệ. Hãy thử lại.",
+  "PHOTO_VERIFY_FAILED": "Ảnh đọc lại không khớp. Hãy thử nạp lại.",
+  "CARD_DATA_VERIFY_FAILED": "Dữ liệu đọc lại từ thẻ không khớp dữ liệu vừa nạp.",
+  "CARD_MEMORY_INSUFFICIENT": "Thẻ không đủ bộ nhớ.",
+  "APPLET_UPDATE_REQUIRED": "Applet trên thẻ chưa hỗ trợ ảnh. Cần cập nhật applet.",
+  "MOCK_STORAGE_FAILED": "Không lưu được dữ liệu thẻ MOCK. Kiểm tra dung lượng và quyền thư mục agent."
 }

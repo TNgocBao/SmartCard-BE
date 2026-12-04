@@ -47,3 +47,27 @@ test('card requests include the logged-in session and selected card, while login
     agent.select(null);
   }
 });
+
+test('portrait transfer parses chunked progress and returns only the committed result', async () => {
+  const original = globalThis.fetch;
+  const encoder = new TextEncoder();
+  globalThis.fetch = async () => new Response(new ReadableStream({ start(controller) {
+    for (const text of ['{"type":"pro', 'gress","percent":25}\n{"type":"progress","percent":100}\n', '{"type":"result","data":{"provisioned":true,"photoBase64":"JPEG"}}\n']) controller.enqueue(encoder.encode(text));
+    controller.close();
+  }}), {headers:{'Content-Type':'application/x-ndjson'}});
+  try {
+    const progress=[];
+    const result=await agent.provision('test-puk', {}, n=>progress.push(n));
+    assert.deepEqual(progress,[25,100]);assert.equal(result.photoBase64,'JPEG');
+  } finally { globalThis.fetch=original; }
+});
+
+test('portrait transfer rejects incomplete stream and explicit card errors', async () => {
+  const original = globalThis.fetch;
+  try {
+    globalThis.fetch=async()=>new Response('{"type":"progress","percent":50}\n',{headers:{'Content-Type':'application/x-ndjson'}});
+    await assert.rejects(agent.provision('test-puk',{},()=>{}), e=>e.code==='PHOTO_TRANSFER_INTERRUPTED');
+    globalThis.fetch=async()=>new Response('{"type":"error","errorCode":"CARD_MEMORY_INSUFFICIENT"}\n',{headers:{'Content-Type':'application/x-ndjson'}});
+    await assert.rejects(agent.provision('test-puk',{},()=>{}), e=>e.code==='CARD_MEMORY_INSUFFICIENT');
+  } finally { globalThis.fetch=original; }
+});

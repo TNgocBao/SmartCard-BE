@@ -4,6 +4,7 @@ import javacard.security.*;
 import javacardx.crypto.Cipher;
 /** Lab protocol v1. Do not deploy a lab PIN or unverified firmware on production cards. */
 public final class IdentityApplet extends Applet {
+    private final PortraitStore portraits;
     private final KeyPair keys;
     private final Signature signer;
     private final OwnerPIN pin;
@@ -44,17 +45,19 @@ public final class IdentityApplet extends Applet {
         cardId=new byte[16];
         RandomData.getInstance(RandomData.ALG_SECURE_RANDOM).generateData(cardId,(short)0,(short)16);
         work=JCSystem.makeTransientByteArray((short)256,JCSystem.CLEAR_ON_DESELECT);
+        portraits=new PortraitStore();
         register();
     }
     public static void install(byte[] b,short offset,byte length) {
         new IdentityApplet();
     }
     public void deselect() {
+        portraits.abort();
         pin.reset();
         adminPuk.reset();
     }
     public void process(APDU apdu) {
-        if(selectingApplet())return;
+        if(selectingApplet()){portraits.abort();return;}
         byte[] buffer=apdu.getBuffer();
         if(buffer[ISO7816.OFFSET_CLA]!=(byte)0x80)ISOException.throwIt(ISO7816.SW_CLA_NOT_SUPPORTED);
         if(buffer[ISO7816.OFFSET_P1]!=0||buffer[ISO7816.OFFSET_P2]!=0)ISOException.throwIt(ISO7816.SW_INCORRECT_P1P2);
@@ -91,7 +94,31 @@ public final class IdentityApplet extends Applet {
             if(!adminPuk.check(work,(short)0,(byte)length))ISOException.throwIt((short)(0x63C0|adminPuk.getTriesRemaining()));
             Util.arrayFillNonAtomic(work,(short)0,(short)256,(byte)0);
             break;
+            case (byte)0x60: send(apdu,portraits.info(work));break;
+            case (byte)0x62:
+            if(!adminPuk.isValidated())ISOException.throwIt(ISO7816.SW_SECURITY_STATUS_NOT_SATISFIED);
+            length=receive(apdu);portraits.begin(work,length);adminPuk.reset();break;
+            case (byte)0x64: length=receive(apdu);portraits.write(work,length);break;
+            case (byte)0x66: portraits.commit(profileKey,profileCipher);break;
+            case (byte)0x68:
+            length=receive(apdu);
+            if(length!=4)ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+            short offset=Util.getShort(work,(short)0),count=Util.getShort(work,(short)2);
+            send(apdu,portraits.read(offset,count,work,profileKey,profileCipher));
+            Util.arrayFillNonAtomic(work,(short)0,(short)256,(byte)0);break;
+            case (byte)0x50:
+            if(!adminPuk.isValidated())ISOException.throwIt(ISO7816.SW_SECURITY_STATUS_NOT_SATISFIED);
+            length=receive(apdu);
+            if(length<6||length>12)ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+            for(short k=0;k<length;k++)if(work[k]<'0'||work[k]>'9')ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+            pin.update(work,(short)0,(byte)length);pin.resetAndUnblock();
+            portraits.clear();profileLength=0;keys.genKeyPair();
+            RandomData.getInstance(RandomData.ALG_SECURE_RANDOM).generateData(cardId,(short)0,(short)16);
+            RandomData.getInstance(RandomData.ALG_SECURE_RANDOM).generateData(work,(short)0,(short)16);
+            profileKey.setKey(work,(short)0);adminPuk.reset();
+            Util.arrayFillNonAtomic(work,(short)0,(short)256,(byte)0);break;
             case (byte)0x52:
+            if(portraits.length()>0)ISOException.throwIt((short)0x6985);
             if(!adminPuk.isValidated())ISOException.throwIt(ISO7816.SW_SECURITY_STATUS_NOT_SATISFIED);
             adminPuk.reset();
             length=receive(apdu);
@@ -110,6 +137,7 @@ public final class IdentityApplet extends Applet {
             Util.arrayFillNonAtomic(work,(short)0,(short)256,(byte)0);
             break;
             case (byte)0x54:
+            if(portraits.length()>0){send(apdu,portraits.profile(work,profileKey,profileCipher));Util.arrayFillNonAtomic(work,(short)0,(short)256,(byte)0);break;}
             if(profileLength==0) { apdu.setOutgoing(); apdu.setOutgoingLength((short)0); break; }
             byte[] currentProfile=profileSlot?profileBackup:profile;
             byte[] currentIv=profileSlot?profileIvBackup:profileIv;

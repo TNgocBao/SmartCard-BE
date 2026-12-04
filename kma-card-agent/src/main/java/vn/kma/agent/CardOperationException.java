@@ -64,7 +64,11 @@ public final class CardOperationException extends Exception {
                     remaining,
                     null);
         }
+        if(operation.startsWith("PORTRAIT_")&&masked==0x6A80)return new CardOperationException("PHOTO_PAYLOAD_INVALID",400,"Dữ liệu ảnh truyền xuống thẻ không hợp lệ.",masked,null,null);
+        if(operation.startsWith("PORTRAIT_")&&!operation.equals("PORTRAIT_INFO")&&masked==0x6D00)return new CardOperationException("APPLET_UPDATE_REQUIRED",409,"Applet chưa hỗ trợ truyền ảnh.",masked,null,null);
         return switch (masked) {
+            case 0x6A84 -> new CardOperationException("CARD_MEMORY_INSUFFICIENT",409,"Thẻ không đủ bộ nhớ.",masked,null,null);
+            case 0x6985 -> new CardOperationException("PHOTO_TRANSFER_STATE",409,"Phiên truyền ảnh không hợp lệ. Hãy thử lại.",masked,null,null);
             case 0x6982 -> new CardOperationException(
                     "PIN_REQUIRED", 401, "Cần xác minh PIN trước khi thực hiện thao tác: " + operation, masked, null, null);
             case 0x6983 -> new CardOperationException(

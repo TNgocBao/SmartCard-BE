@@ -1,6 +1,6 @@
 # Kiểm thử luồng thẻ SmartCard
 
-Lần chạy 2026-12-03T15:19:20.123769300Z. Seed 20261203. Tổng 1096, thất bại 0.
+Lần chạy 2026-12-04T14:58:29.838949700Z. Seed 20261203. Tổng 1096, thất bại 0.
 
 Chạy CardClient và InMemorySimulatorTransport thật của agent. MOCK thực thi APDU trong RAM. Kết quả này xác minh mô hình phần mềm, chưa xác minh applet CAP trên chip hay Oracle Simulator.
 

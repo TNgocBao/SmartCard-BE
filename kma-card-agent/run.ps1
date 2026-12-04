@@ -4,9 +4,17 @@ $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $JarPath = Join-Path $Root "target\kma-card-agent-1.0.0.jar"
 $ConfigPath = Join-Path $Root "agent.properties"
 
-if (-not (Test-Path $JarPath)) {
-    Write-Host "[RUN] Chưa thấy file JAR, tự động chạy build.ps1..."
-    & (Join-Path $Root "build.ps1")
+$BuildScript = Join-Path $Root "build.ps1"
+$NeedsBuild = -not (Test-Path -LiteralPath $JarPath)
+if (-not $NeedsBuild) {
+    $JarUpdated = (Get-Item -LiteralPath $JarPath).LastWriteTimeUtc
+    $BuildInputs = @(Get-ChildItem -LiteralPath (Join-Path $Root 'src\main\java') -Recurse -Filter '*.java' -File)
+    $BuildInputs += Get-Item -LiteralPath $BuildScript
+    $NeedsBuild = @($BuildInputs | Where-Object { $_.LastWriteTimeUtc -gt $JarUpdated }).Count -gt 0
+}
+if ($NeedsBuild) {
+    Write-Host "[RUN] JAR chưa có hoặc mã nguồn đã thay đổi, tự động build lại agent..."
+    & $BuildScript
 }
 
 # Nạp socketprovider.jar của Oracle để chế độ SIMULATOR kết nối được tới jcsl.exe.

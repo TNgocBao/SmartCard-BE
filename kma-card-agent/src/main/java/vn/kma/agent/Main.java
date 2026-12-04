@@ -11,9 +11,12 @@ public final class Main {
         try {
             Path configPath = args.length > 0 ? Path.of(args[0]) : Path.of("agent.properties");
             AgentConfig config = AgentConfig.load(configPath);
-            CardTransport transport = createTransport(config);
+            MockPersistence.configure(configPath.toAbsolutePath().getParent().resolve(".local/mock-cards"));
+            java.util.List<InMemorySimulatorTransport> saved=config.getTransportMode()==AgentConfig.TransportMode.MOCK?MockPersistence.loadAll():java.util.List.of();
+            CardTransport transport = saved.isEmpty()?createTransport(config):saved.getFirst();
             CardClient cardClient = new CardClient(transport, config.getAppletAid());
-            LocalBridgeServer server = new LocalBridgeServer(config, cardClient);
+            LocalBridgeServer server = saved.isEmpty()?new LocalBridgeServer(config,cardClient):new LocalBridgeServer(config,cardClient,
+                saved.stream().skip(1).map(t->new CardClient(t,config.getAppletAid())).toList(),()->new CardClient(MockPersistence.create(),config.getAppletAid()));
 
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
                 System.out.println("[KMA-AGENT] Đang dừng Local Card Agent...");

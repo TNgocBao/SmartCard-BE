@@ -454,13 +454,25 @@ public final class IntegrationChecks {
         db.jdbc.update("UPDATE credential SET status='REVOKED' WHERE id=?",secondRegistered.path("credentialId").asText());
         db.jdbc.update("UPDATE credential SET status='REVOKED' WHERE id=?",backupCredential);
         request("POST",loginPath+"options",Map.of("username","admin"),null,401);
-        clientIp="127.0.0.3";
-        for(int attempt=0;attempt<60;attempt++){
-            var response=client.perform(MockMvcRequestBuilders.post(loginPath+"options").with(req->{req.setRemoteAddr(clientIp);return req;}).contentType("application/json").content("{\"username\":\"not-registered\"}")).andReturn().getResponse();
-            if(response.getStatus()!=401)throw new AssertionError("Rate limit window rejected before configured threshold");
+        boolean stableWindowChecked=false;
+        for(int windowAttempt=0;windowAttempt<3&&!stableWindowChecked;windowAttempt++){
+            clientIp="127.0.0."+(3+windowAttempt);
+            long minute=System.currentTimeMillis()/60000;
+            int lastStatus=0;
+            for(int attempt=0;attempt<61;attempt++){
+                var response=client.perform(MockMvcRequestBuilders.post(loginPath+"options").with(req->{req.setRemoteAddr(clientIp);return req;}).contentType("application/json").content("{\"username\":\"not-registered\"}")).andReturn().getResponse();
+                lastStatus=response.getStatus();
+                if(attempt<60&&lastStatus!=401)throw new AssertionError("Rate limit window rejected before configured threshold");
+            }
+            if(System.currentTimeMillis()/60000!=minute)continue;
+            if(lastStatus!=429)throw new AssertionError("Rate limit did not reject the 61st request");
+            var blocked=client.perform(MockMvcRequestBuilders.post("/api/v1/auth/webauthn/discoverable/options").with(req->{req.setRemoteAddr(clientIp);return req;}).contentType("application/json").content("{}")).andReturn().getResponse();
+            if(System.currentTimeMillis()/60000!=minute)continue;
+            if(blocked.getStatus()!=429)throw new AssertionError("Rate limit did not apply across authentication routes");
+            checks+=2;
+            stableWindowChecked=true;
         }
-        request("POST",loginPath+"options",Map.of("username","admin"),null,429);
-        request("POST","/api/v1/auth/webauthn/discoverable/options",Map.of(),null,429);
+        if(!stableWindowChecked)throw new AssertionError("Could not verify rate limit in a stable minute window");
         clientIp="127.0.0.1";
     }
     private void checkSigningKeys(Database db,String adminId)throws Exception {

@@ -17,3 +17,5 @@
 .card-inventory-panel .table-scroll, .card-details-grid .table-scroll { max-height: 360px; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .card-inventory-panel .table-scroll th, .card-details-grid .table-scroll th { position: sticky; top: 0; z-index: 1; background: #f5f8f6; }
 .card-profile-data { max-height: 300px; overflow: auto; }
+
+.portrait-picker{margin:16px 0;padding:16px;border:1px solid var(--line);border-radius:10px}.portrait-title{display:block;font-weight:600;margin-bottom:10px}.portrait-crop{display:flex;gap:20px;flex-wrap:wrap}.portrait-crop canvas,.card-portrait{width:150px;height:200px;object-fit:cover;border-radius:8px;border:1px solid var(--line)}.portrait-crop>div{flex:1;min-width:180px}.portrait-crop label{display:block;font-size:12px;margin-bottom:10px}.portrait-crop input[type=range]{display:block;width:100%}.portrait-progress{display:grid;gap:6px;margin:12px 0;font-size:12px}.portrait-progress progress{width:100%}.dialog{max-height:90dvh;overflow-y:auto}.portrait-picker input[type=file]{max-width:100%}

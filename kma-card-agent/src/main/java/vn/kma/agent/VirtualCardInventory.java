@@ -18,6 +18,7 @@ public final class VirtualCardInventory {
     public VirtualCardInventory(CardClient initial, Supplier<CardClient> factory) throws CardOperationException {
         this.factory=factory; add(initial);
     }
+    synchronized void restore(CardClient client) throws CardOperationException {add(client);}
     private void add(CardClient client) throws CardOperationException {
         var entry=new Entry(client);
         if(!identifiers.add(entry.id))throw new CardOperationException("DUPLICATE_CARD_ID",409,"Card ID bị trùng.");
@@ -32,6 +33,7 @@ public final class VirtualCardInventory {
                 CardClient fresh=factory.get();
                 String id=fresh.readIdentity().cardIdentifier();
                 if(!identifiers.add(id))throw new CardOperationException("DUPLICATE_CARD_ID",409,"Card ID bị trùng.");
+                try{entry.client.deleteMockState();}catch(java.io.IOException e){throw new CardOperationException("MOCK_STORAGE_FAILED",503,"Không xóa được thẻ cũ.");}
                 entry.client=fresh;entry.id=id;entry.state="FREE";
             }else entry.state=state;
         }

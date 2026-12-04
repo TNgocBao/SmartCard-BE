@@ -48,6 +48,7 @@ public final class InMemorySimulatorTransport implements CardTransport {
     private int adminTriesRemaining = MAX_PUK_TRIES;
     private boolean adminValidated = false;
 
+    private final MockPortraitStore portraits = new MockPortraitStore();
     private byte[] userProfile = new byte[0];
     private final byte[] profileKey = new byte[16];
     private byte[] profileIv = new byte[16];
@@ -94,13 +95,22 @@ public final class InMemorySimulatorTransport implements CardTransport {
 
     @Override
     public void disconnect() {
+        portraits.disconnect();
         this.appletSelected = false;
         this.pinValidated = false;
         this.adminValidated = false;
     }
 
+    java.nio.file.Path backingFile;
     @Override
-    public byte[] transmit(byte[] apdu) throws CardOperationException {
+    public synchronized byte[] transmit(byte[] apdu) throws CardOperationException {
+        byte[] result=transmitInternal(apdu);
+        if(backingFile!=null&&apdu!=null&&apdu.length>1&&java.util.Set.of(0x40,0x42,0x44,0x50,0x52,0x66).contains(apdu[1]&255)){
+            try{MockPersistence.save(this);}catch(Exception e){throw new CardOperationException("MOCK_STORAGE_FAILED",503,"Không lưu được trạng thái thẻ MOCK.");}
+        }
+        return result;
+    }
+    private byte[] transmitInternal(byte[] apdu) throws CardOperationException {
         if (apdu == null || apdu.length < 4) {
             return sw(0x6700);
         }
@@ -128,6 +138,7 @@ public final class InMemorySimulatorTransport implements CardTransport {
                 this.adminValidated = false;
                 return sw(0x6A82);
             }
+            portraits.disconnect();
             this.appletSelected = true;
             this.pinValidated = false;
             this.adminValidated = false;
@@ -144,6 +155,14 @@ public final class InMemorySimulatorTransport implements CardTransport {
             return sw(0x6A86);
         }
 
+        if(ins>=0x60&&ins<=0x68&&(ins&1)==0){
+            if(ins==0x62&&!adminValidated)return sw(0x6982);
+            try {
+                byte[] result=portraits.command(ins,extractData(apdu),profileKey);
+                if(ins==0x62)adminValidated=false;
+                return withOk(result);
+            }catch(Exception e){return sw(0x6A80);}
+        }
         return switch (ins) {
             case 0x10 -> withOk(cardId);
             case 0x20 -> withOk(toUnsignedFixedLength(publicKey.getModulus(), 256));
@@ -262,6 +281,7 @@ public final class InMemorySimulatorTransport implements CardTransport {
             Arrays.fill(this.userProfile, (byte) 0);
             this.userProfile = new byte[0];
             random.nextBytes(profileKey);
+            portraits.clear();
             regenerateIdentityAndKeys();
 
             Arrays.fill(this.pin, (byte) 0);
@@ -275,6 +295,7 @@ public final class InMemorySimulatorTransport implements CardTransport {
     }
 
     private byte[] handleWriteProfile(byte[] profileData) {
+        if(portraits.length()>0)return sw(0x6985);
         if (!adminValidated) {
             return sw(0x6982);
         }
@@ -299,6 +320,10 @@ public final class InMemorySimulatorTransport implements CardTransport {
     }
 
     private byte[] handleReadProfile() {
+        if(portraits.length()>0){
+            try{byte[] bundle=portraits.plain(profileKey);return withOk(Arrays.copyOfRange(bundle,2,2+PortraitData.u16(bundle,0)));}
+            catch(Exception e){return sw(0x6F00);}
+        }
         if (userProfile.length == 0) return withOk(userProfile);
         try {
             Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
@@ -308,6 +333,22 @@ public final class InMemorySimulatorTransport implements CardTransport {
             return sw(0x6F00);
         }
     }
+
+    void writeState(java.io.DataOutput out) throws Exception {
+        out.writeInt(1);writeBytes(out,cardId);writeBytes(out,publicKey.getEncoded());writeBytes(out,privateKey.getEncoded());writeBytes(out,pin);out.writeInt(triesRemaining);out.writeInt(adminTriesRemaining);
+        writeBytes(out,userProfile);writeBytes(out,profileKey);writeBytes(out,profileIv);portraits.writeState(out);
+    }
+    void readState(java.io.DataInput in) throws Exception {
+        if(in.readInt()!=1)throw new java.io.IOException("Unknown snapshot");
+        cardId=readBytes(in,16);var factory=java.security.KeyFactory.getInstance("RSA");
+        publicKey=(RSAPublicKey)factory.generatePublic(new java.security.spec.X509EncodedKeySpec(readBytes(in,1024)));
+        privateKey=(RSAPrivateKey)factory.generatePrivate(new java.security.spec.PKCS8EncodedKeySpec(readBytes(in,4096)));
+        pin=readBytes(in,12);triesRemaining=in.readInt();adminTriesRemaining=in.readInt();
+        userProfile=readBytes(in,256);byte[] key=readBytes(in,16);if(key.length!=16)throw new java.io.IOException();System.arraycopy(key,0,profileKey,0,16);profileIv=readBytes(in,16);portraits.readState(in);disconnect();
+    }
+    static void writeBytes(java.io.DataOutput out,byte[] value) throws java.io.IOException {out.writeInt(value.length);out.write(value);}
+    static byte[] readBytes(java.io.DataInput in,int max) throws java.io.IOException {int size=in.readInt();if(size<0||size>max)throw new java.io.IOException("Snapshot bounds");byte[] data=new byte[size];in.readFully(data);return data;}
+    void deleteState() throws java.io.IOException {if(backingFile!=null)java.nio.file.Files.deleteIfExists(backingFile);}
 
     private static byte[] extractData(byte[] apdu) {
         if (apdu.length < 5) {

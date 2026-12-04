@@ -31,6 +31,7 @@ public final class LocalBridgeServer {
     private final AgentConfig config;
     private final CardClient cardClient;
     private HttpServer server;
+    private java.util.concurrent.ExecutorService executor;
     private final VirtualCardInventory inventory;
     private final AgentBackend backend;
     private static CardClient client(HttpExchange exchange) {
@@ -38,19 +39,27 @@ public final class LocalBridgeServer {
     }
 
     public LocalBridgeServer(AgentConfig config, CardClient cardClient) {
+        this(config,cardClient,java.util.List.of(),()->new CardClient(new InMemorySimulatorTransport(),config.getAppletAid()));
+    }
+    public LocalBridgeServer(AgentConfig config,CardClient cardClient,java.util.List<CardClient> restored,java.util.function.Supplier<CardClient> factory) {
+        this(config,cardClient,restored,factory,new AgentBackend(System.getenv().getOrDefault("KMA_AGENT_API_BASE_URL","http://127.0.0.1:18080")));
+    }
+    LocalBridgeServer(AgentConfig config,CardClient cardClient,java.util.List<CardClient> restored,java.util.function.Supplier<CardClient> factory,AgentBackend backend) {
         this.config = config;
         this.cardClient = cardClient;
-        this.backend = new AgentBackend(System.getenv().getOrDefault("KMA_AGENT_API_BASE_URL","http://127.0.0.1:18080"));
+        this.backend = backend;
         try {
             this.inventory = config.getTransportMode()==AgentConfig.TransportMode.MOCK
-                ? new VirtualCardInventory(cardClient,()->new CardClient(new InMemorySimulatorTransport(),config.getAppletAid())) : null;
+                ? new VirtualCardInventory(cardClient,factory) : null;
+            if(inventory!=null)for(var extra:restored)inventory.restore(extra);
         } catch(CardOperationException e) { throw new IllegalStateException("Không khởi tạo được kho thẻ",e); }
     }
 
     public void start() throws IOException {
         InetSocketAddress bindAddr = new InetSocketAddress(InetAddress.getByName(config.getHost()), config.getPort());
         this.server = HttpServer.create(bindAddr, 0);
-        this.server.setExecutor(Executors.newFixedThreadPool(4));
+        this.executor=Executors.newFixedThreadPool(4);
+        this.server.setExecutor(executor);
 
         this.server.createContext("/health", exchange -> handleRequest(exchange, false, this::handleHealth));
         this.server.createContext("/card/identity", exchange -> handleRequest(exchange, true, this::handleIdentity));
@@ -68,6 +77,7 @@ public final class LocalBridgeServer {
     public void stop() {
         if (this.server != null) {
             this.server.stop(1);
+            if(executor!=null)executor.shutdownNow();
         }
     }
 
@@ -257,7 +267,24 @@ public final class LocalBridgeServer {
                 : (pukStr == null ? null : pukStr.toCharArray());
 
         try {
-            CardClient.UserProfile profile = client(exchange).provisionProfile(adminPuk, userCode, fullName, orgUnit, issuedAt);
+            String photo=req.get("photoBase64");
+            PortraitData.jpeg(photo); // Decode and validate before opening a response or writing any APDU.
+            boolean stream="application/x-ndjson".equals(exchange.getRequestHeaders().getFirst("Accept"));
+            if(stream){
+                exchange.getResponseHeaders().set("Content-Type","application/x-ndjson; charset=utf-8");
+                exchange.sendResponseHeaders(200,0);
+                try {
+                    var profile=client(exchange).provisionProfile(adminPuk,userCode,fullName,orgUnit,issuedAt,photo,percent->{
+                        try { writeEvent(exchange,Map.of("type","progress","percent",percent)); }
+                        catch(IOException e){throw new java.io.UncheckedIOException(e);}
+                    });
+                    writeEvent(exchange,Map.of("type","result","data",profileBody(profile)));
+                } catch(CardOperationException e){writeEvent(exchange,Map.of("type","error","errorCode",e.getErrorCode()));}
+                catch(java.io.UncheckedIOException e){return;}
+                catch(Exception e){writeEvent(exchange,Map.of("type","error","errorCode","PHOTO_TRANSFER_INTERRUPTED"));}
+                return;
+            }
+            CardClient.UserProfile profile = client(exchange).provisionProfile(adminPuk, userCode, fullName, orgUnit, issuedAt,photo,null);
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("status", "PROVISIONED");
             body.put("provisioned", profile.provisioned());
@@ -265,6 +292,7 @@ public final class LocalBridgeServer {
             body.put("fullName", profile.fullName());
             body.put("orgUnit", profile.orgUnit());
             body.put("issuedAt", profile.issuedAt());
+            body.put("photoBase64", profile.photoBase64());
             sendJson(exchange, 200, body);
         } finally {
             if (adminPuk != null) Arrays.fill(adminPuk, '\0');
@@ -280,7 +308,15 @@ public final class LocalBridgeServer {
         body.put("fullName", profile.fullName());
         body.put("orgUnit", profile.orgUnit());
         body.put("issuedAt", profile.issuedAt());
+        body.put("photoBase64", profile.photoBase64());
         sendJson(exchange, 200, body);
+    }
+
+    private static Map<String,Object> profileBody(CardClient.UserProfile p){
+        var body=new LinkedHashMap<String,Object>();body.put("provisioned",p.provisioned());body.put("userCode",p.userCode());body.put("fullName",p.fullName());body.put("orgUnit",p.orgUnit());body.put("issuedAt",p.issuedAt());body.put("photoBase64",p.photoBase64());return body;
+    }
+    private static void writeEvent(HttpExchange exchange,Map<String,Object> event) throws IOException {
+        var output=exchange.getResponseBody();output.write((JsonUtil.toJsonObject(event)+"\n").getBytes(StandardCharsets.UTF_8));output.flush();
     }
 
     @SuppressWarnings("unchecked")

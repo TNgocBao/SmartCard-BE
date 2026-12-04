@@ -39,22 +39,12 @@ public final class SimulatorTransport implements CardTransport {
     @Override
     public boolean isCardPresent() {
         try {
-            List<CardTerminal> terminals = terminals();
-            if (terminals.isEmpty()) {
-                return false;
-            }
-            for (CardTerminal terminal : terminals) {
-                try {
-                    if (terminal.isCardPresent()) {
-                        return true;
-                    }
-                } catch (CardException ignore) {
-                    // continue checking other terminals
-                }
-            }
+            connect();
+            return true;
+        } catch (CardOperationException e) {
             return false;
-        } catch (Exception e) {
-            return false;
+        } finally {
+            disconnect();
         }
     }
 
