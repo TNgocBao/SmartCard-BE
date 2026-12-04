@@ -1,6 +1,11 @@
 package vn.kma.agent;
 
 import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.time.Instant;
 import java.util.List;
 import javax.smartcardio.Card;
 import javax.smartcardio.CardException;
@@ -52,6 +57,8 @@ public final class SimulatorTransport implements CardTransport {
     public void connect() throws CardOperationException {
         disconnect();
         registerSocketProvider();
+        logApdu(String.format("[oracle-apdu %s] CONNECT %s:%d",
+                Instant.now(), host, port));
         TerminalFactory factory;
         try {
             factory = TerminalFactory.getInstance(
@@ -121,7 +128,27 @@ public final class SimulatorTransport implements CardTransport {
             throw new CardOperationException("SIMULATOR_NOT_CONNECTED", 503, "Chưa mở kết nối tới Simulator.");
         }
         try {
+            if (commandApdu != null && commandApdu.length >= 4) {
+                int ins = commandApdu[1] & 0xff;
+                int p1 = commandApdu[2] & 0xff;
+                int p2 = commandApdu[3] & 0xff;
+                int lc = commandApdu.length > 4 ? commandApdu[4] & 0xff : 0;
+                if (commandApdu.length == 5) {
+                    lc = 0;
+                }
+                logApdu(String.format(
+                        "[oracle-apdu %s] GUI INS=%02X | %s | dữ liệu gửi=%d byte",
+                        Instant.now(), ins, operationName(ins), lc));
+            }
             ResponseAPDU response = card.getBasicChannel().transmit(new CommandAPDU(commandApdu));
+            logApdu(String.format(
+                    "[oracle-apdu %s] THẺ INS=%02X | %s | dữ liệu nhận=%d byte | SW=%04X | %s",
+                    Instant.now(),
+                    commandApdu[1] & 0xff,
+                    operationName(commandApdu[1] & 0xff),
+                    response.getData().length,
+                    response.getSW(),
+                    swDescription(response.getSW())));
             return response.getBytes();
         } catch (CardException e) {
             throw new CardOperationException("SIMULATOR_IO_ERROR", 502,
@@ -164,6 +191,80 @@ public final class SimulatorTransport implements CardTransport {
                     .filter(provider -> provider.getName().equals("SocketCardTerminalProvider"))
                     .findFirst()
                     .ifPresent(java.security.Security::addProvider);
+        }
+    }
+
+    private static String insName(int ins) {
+        return switch (ins) {
+            case 0x10 -> "GET_CARD_ID";
+            case 0x20 -> "GET_RSA_MODULUS";
+            case 0x21 -> "GET_RSA_EXPONENT";
+            case 0x30 -> "SIGN";
+            case 0x40 -> "VERIFY_PIN";
+            case 0x42 -> "CHANGE_PIN";
+            case 0x44 -> "VERIFY_ADMIN_PUK";
+            case 0x50 -> "RESET_CARD";
+            case 0x52 -> "WRITE_PROFILE";
+            case 0x54 -> "READ_PROFILE";
+            case 0x60 -> "PORTRAIT_INFO";
+            case 0x62 -> "PORTRAIT_BEGIN";
+            case 0x64 -> "PORTRAIT_WRITE";
+            case 0x66 -> "PORTRAIT_COMMIT";
+            case 0x68 -> "PORTRAIT_READ";
+            default -> "UNKNOWN_INS";
+        };
+    }
+
+    private static String operationName(int ins) {
+        if (ins == 0xa4) return "CHỌN APPLET KMA";
+        return switch (ins) {
+            case 0x10 -> "ĐỌC ĐỊNH DANH THẺ";
+            case 0x20 -> "ĐỌC RSA MODULUS";
+            case 0x21 -> "ĐỌC RSA PUBLIC EXPONENT";
+            case 0x30 -> "THẺ KÝ CHALLENGE BẰNG RSA";
+            case 0x40 -> "XÁC THỰC PIN";
+            case 0x42 -> "THAY ĐỔI PIN";
+            case 0x44 -> "XÁC THỰC PUK QUẢN TRỊ";
+            case 0x50 -> "RESET VÀ TẠO LẠI KHÓA";
+            case 0x52 -> "GHI PROFILE";
+            case 0x54 -> "ĐỌC PROFILE";
+            case 0x60 -> "ĐỌC THÔNG TIN PROFILE/ẢNH";
+            case 0x62 -> "BẮT ĐẦU NẠP PROFILE/ẢNH";
+            case 0x64 -> "GHI TỪNG PHẦN PROFILE/ẢNH";
+            case 0x66 -> "XÁC NHẬN VÀ MÃ HÓA PROFILE/ẢNH";
+            case 0x68 -> "ĐỌC TỪNG PHẦN PROFILE/ẢNH";
+            default -> "INS CHƯA XÁC ĐỊNH";
+        };
+    }
+
+    private static String swDescription(int sw) {
+        if (sw == 0x9000) return "SUCCESS";
+        if ((sw & 0xfff0) == 0x63c0) return "PIN_OR_PUK_VERIFY_FAILED_REMAINING="+(sw & 0xf);
+        return switch (sw) {
+            case 0x6982 -> "SECURITY_STATUS_NOT_SATISFIED";
+            case 0x6983 -> "PIN_OR_PUK_BLOCKED";
+            case 0x6985 -> "CONDITIONS_NOT_SATISFIED";
+            case 0x6a84 -> "INSUFFICIENT_PERSISTENT_MEMORY";
+            case 0x6b00 -> "WRONG_P1P2";
+            case 0x6d00 -> "INS_NOT_SUPPORTED";
+            case 0x6e00 -> "CLA_NOT_SUPPORTED";
+            default -> "CARD_ERROR";
+        };
+    }
+
+    private static synchronized void logApdu(String line) {
+        System.out.println(line);
+        try {
+            Path logDirectory = Path.of("oracle-simulator", "state");
+            Files.createDirectories(logDirectory);
+            Files.writeString(
+                    logDirectory.resolve("oracle-apdu.log"),
+                    line + System.lineSeparator(),
+                    StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE,
+                    StandardOpenOption.APPEND);
+        } catch (Exception ignored) {
+            // APDU logging must never block card operations.
         }
     }
 }

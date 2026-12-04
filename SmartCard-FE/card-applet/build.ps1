@@ -1,7 +1,14 @@
 $ErrorActionPreference = 'Stop'
-if (!$env:JAVA_HOME -or !(Test-Path "$env:JAVA_HOME\bin\javac.exe")) { $env:JAVA_HOME = 'C:\Program Files\Java\jdk-25' }
+if (!$env:JAVA_HOME -or !(Test-Path "$env:JAVA_HOME\bin\javac.exe")) { $env:JAVA_HOME = 'C:\Program Files\Java\jdk-21.0.11' }
 if (!$env:JC_HOME_TOOLS) { $env:JC_HOME_TOOLS = 'D:\SmartCard\tools' }
-if (!$env:JC_HOME_SIMULATOR) { $env:JC_HOME_SIMULATOR = 'D:\SmartCard\simulator' }
+$ifNeededSimulator = Join-Path $PSScriptRoot '..\..\oracle-simulator\sdk'
+if (!$env:JC_HOME_SIMULATOR) {
+    if (Test-Path (Join-Path $ifNeededSimulator 'runtime\bin\jcsw.exe')) {
+        $env:JC_HOME_SIMULATOR = (Resolve-Path $ifNeededSimulator).Path
+    } else {
+        $env:JC_HOME_SIMULATOR = 'D:\SmartCard\simulator'
+    }
+}
 $tools = $env:JC_HOME_TOOLS
 $sim = $env:JC_HOME_SIMULATOR
 New-Item -ItemType Directory -Force -Path "$PSScriptRoot\build\classes", "$PSScriptRoot\build\cap", "$PSScriptRoot\build\tools" | Out-Null

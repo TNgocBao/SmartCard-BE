@@ -105,7 +105,7 @@ public final class IdentityApplet extends Applet {
             if(length!=4)ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
             short offset=Util.getShort(work,(short)0),count=Util.getShort(work,(short)2);
             send(apdu,portraits.read(offset,count,work,profileKey,profileCipher));
-            Util.arrayFillNonAtomic(work,(short)0,(short)256,(byte)0);break;
+            break;
             case (byte)0x50:
             if(!adminPuk.isValidated())ISOException.throwIt(ISO7816.SW_SECURITY_STATUS_NOT_SATISFIED);
             length=receive(apdu);
@@ -137,7 +137,7 @@ public final class IdentityApplet extends Applet {
             Util.arrayFillNonAtomic(work,(short)0,(short)256,(byte)0);
             break;
             case (byte)0x54:
-            if(portraits.length()>0){send(apdu,portraits.profile(work,profileKey,profileCipher));Util.arrayFillNonAtomic(work,(short)0,(short)256,(byte)0);break;}
+            if(portraits.length()>0){send(apdu,portraits.profile(work,profileKey,profileCipher));break;}
             if(profileLength==0) { apdu.setOutgoing(); apdu.setOutgoingLength((short)0); break; }
             byte[] currentProfile=profileSlot?profileBackup:profile;
             byte[] currentIv=profileSlot?profileIvBackup:profileIv;
@@ -147,7 +147,6 @@ public final class IdentityApplet extends Applet {
             if(padding<1||padding>16)ISOException.throwIt(ISO7816.SW_DATA_INVALID);
             length=(short)(length-padding);
             send(apdu,length);
-            Util.arrayFillNonAtomic(work,(short)0,(short)256,(byte)0);
             break;
             case (byte)0x30:
             if(!pin.isValidated())ISOException.throwIt(ISO7816.SW_SECURITY_STATUS_NOT_SATISFIED);
