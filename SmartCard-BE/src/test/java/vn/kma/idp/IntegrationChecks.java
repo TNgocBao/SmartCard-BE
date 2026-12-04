@@ -147,8 +147,8 @@ public final class IntegrationChecks {
         checks++;
         request("POST","/api/v1/accounts/"+account+"/smart-cards/reprovision",Map.of("challengeId",enroll.path("challengeId").asText(),"cardIdentifier",card2,"publicKeySpki",spki2,"transport","SIMULATOR","popSignature",popSig,"reason","replay"),admin,410);
         var lookupAssigned=request("GET","/api/v1/smart-cards/lookup?cardIdentifier="+card2,null,admin,200);
-        if(!lookupAssigned.path("assigned").asBoolean()||!"student01".equals(lookupAssigned.path("username").asText()))throw new AssertionError("Lookup did not reflect assigned card");
-        checks++;
+        check("lookup reflects assigned card owner",lookupAssigned.path("assigned").asBoolean()&&"student01".equals(lookupAssigned.path("username").asText()));
+        check("card lookup returns the active public-key fingerprint",HexFormat.of().withUpperCase().formatHex(MessageDigest.getInstance("SHA-256").digest(p2.getPublic().getEncoded())).equals(lookupAssigned.path("fingerprintSha256").asText()));
         var ch2=request("POST","/api/v1/auth/smart-card/challenge",Map.of("username","student01","cardIdentifier",card2),null,200);
         var s2=Signature.getInstance("SHA256withRSA");s2.initSign(p2.getPrivate());s2.update(Base64.getDecoder().decode(ch2.path("payload").asText()));
         request("POST","/api/v1/auth/smart-card/verify",Map.of("challengeId",ch2.path("challengeId").asText(),"signature",Base64.getEncoder().encodeToString(s2.sign())),null,200);
@@ -161,8 +161,12 @@ public final class IntegrationChecks {
         if(!card2.equals(reprov3.path("revokedOldCardIdentifier").asText()))throw new AssertionError("Old card was not revoked on reprovision");
         checks++;
         request("POST","/api/v1/auth/smart-card/challenge",Map.of("username","student01","cardIdentifier",card2),null,401);
-        String cred3=db.one("SELECT id FROM credential WHERE account_id=? AND credential_type='SMART_CARD' AND credential_identifier=?",account,card3).get("id").toString();
-        request("DELETE","/api/v1/accounts/credentials/"+cred3,null,admin,200);
+        var returned=request("POST","/api/v1/smart-cards/"+card3+"/return",Map.of(),admin,200);
+        check("return marks reset requirement",returned.path("requiresReset").asBoolean()&&card3.equals(returned.path("cardIdentifier").asText()));
+        var inventory=request("GET","/api/v1/smart-cards/agent-view",null,admin,200);
+        check("returned card remains retired in agent inventory","RETURNED".equals(inventory.path("state_"+card3).asText()));
+        var cannotReuse=request("POST","/api/v1/accounts/"+account+"/smart-cards",Map.of("cardIdentifier",card3,"publicKeySpki",spki3,"transport","SIMULATOR"),admin,409);
+        check("returned card ID cannot be assigned before reset","CARD_IDENTIFIER_RETIRED".equals(cannotReuse.path("code").asText()));
         String passwordHash=new org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder(12).encode("Student-test-only-password");
         db.insert("credential",Map.of("account_id",account,"credential_type","PASSWORD","secret_hash",passwordHash,"status","ACTIVE"));
         String beforeLock=request("POST","/api/v1/auth/password",Map.of("username","student01","password","Student-test-only-password"),null,200).path("accessToken").asText();

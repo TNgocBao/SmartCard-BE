@@ -35,6 +35,16 @@ function lookup(dictionary, key) {
   return Object.hasOwn(dictionary, key) ? dictionary[key] : undefined;
 }
 
+function withAgentDiagnostics(message, error) {
+  if (error?.source !== 'agent') return message;
+  const diagnostics = [
+    error.code || 'CARD_AGENT_ERROR',
+    Number.isInteger(error.status) && error.status ? `HTTP ${error.status}` : null,
+    error.statusWord ? `SW ${error.statusWord}` : null
+  ].filter(Boolean);
+  return `${message} (${diagnostics.join('; ')})`;
+}
+
 export function formatError(error = {}, formFields = []) {
   const { name, code, status, requestId, fields, fieldReasons, remainingTries } = error ?? {};
   const browserMessage = lookup(browserMessages, name);
@@ -43,19 +53,19 @@ export function formatError(error = {}, formFields = []) {
   if (code === 'PIN_INVALID' || code === 'PUK_INVALID') {
     const credential = code === 'PUK_INVALID' ? 'PUK' : 'PIN';
     const tries = Number.isInteger(remainingTries) ? ` Còn ${remainingTries} lần thử.` : '';
-    return `${credential} không đúng.${tries}`;
+    return withAgentDiagnostics(`${credential} không đúng.${tries}`, error);
   }
 
   if (code === 'VALIDATION_ERROR' && Array.isArray(fields) && fields.length) {
-    return fields.map(field => {
+    return withAgentDiagnostics(fields.map(field => {
       const label = formFields.find(spec => spec.name === field)?.label || lookup(labels, field) || field;
       const reason = lookup(reasons, fieldReasons?.[field]) || reasons.INVALID;
       return `${label} ${reason}.`;
-    }).join(' ');
+    }).join(' '), error);
   }
 
   const known = lookup(messages, code);
   const fallback = lookup(statuses, status) || 'Không hoàn tất được thao tác. Hãy thử lại.';
   const showReference = requestId && (status >= 500 || !known || code === 'VALIDATION_ERROR');
-  return showReference ? `${known || fallback} Mã tra cứu: ${requestId}` : known || fallback;
+  return withAgentDiagnostics(showReference ? `${known || fallback} Mã tra cứu: ${requestId}` : known || fallback, error);
 }

@@ -50,6 +50,22 @@ public final class PortraitChecks {
         public byte[] transmit(byte[] apdu)throws CardOperationException{return active.transmit(apdu);}
         public void disconnect(){active.disconnect();}
     }
+    static final class SwapDuringPortraitRead implements CardTransport {
+        final InMemorySimulatorTransport original,replacement;CardTransport active;boolean switched;
+        SwapDuringPortraitRead(InMemorySimulatorTransport original,InMemorySimulatorTransport replacement){this.original=original;this.replacement=replacement;active=original;}
+        public String transportType(){return "SIMULATOR";}public boolean isCardPresent(){return true;}
+        public void connect(){original.connect();}
+        public byte[] transmit(byte[] apdu)throws CardOperationException{
+            if(!switched&&(apdu[1]&255)==0x68){
+                replacement.connect();
+                byte[] aid=CardClient.APPLET_AID,select=new byte[5+aid.length];
+                select[1]=(byte)0xA4;select[2]=4;select[4]=(byte)aid.length;System.arraycopy(aid,0,select,5,aid.length);
+                replacement.transmit(select);active=replacement;switched=true;
+            }
+            return active.transmit(apdu);
+        }
+        public void disconnect(){original.disconnect();replacement.disconnect();}
+    }
     public static void main(String[] args)throws Exception {
         if(args.length>0){restart(args[0]);return;}
         byte[] photo=picture(150,200,0x214321);String encoded=b64(photo);
@@ -58,6 +74,9 @@ public final class PortraitChecks {
         var old=provision(client,null);check(old.provisioned()&&old.photoBase64()==null,"legacy metadata");
         var progress=new ArrayList<Integer>();var profile=client.provisionProfile(PUK.clone(),"SV1","Portrait","KMA","2026",encoded,progress::add);
         check(encoded.equals(profile.photoBase64()),"roundtrip exact JPEG bytes");
+        var original=new InMemorySimulatorTransport();var replacement=new InMemorySimulatorTransport();
+        var originalClient=new CardClient(original);String originalId=originalClient.readIdentity().cardIdentifier();provision(originalClient,encoded);provision(new CardClient(replacement),encoded);
+        error("CARD_CHANGED",()->new CardClient(new SwapDuringPortraitRead(original,replacement)).readProfile(originalId));
         check(progress.getFirst()==0&&progress.getLast()==100&&progress.size()>3,"actual chunk progress");
         check(Arrays.equals(MessageDigest.getInstance("SHA-256").digest(photo),MessageDigest.getInstance("SHA-256").digest(Base64.getDecoder().decode(client.readProfile().photoBase64()))),"SHA-256 readback");
         check(encoded.equals(provision(client,null).photoBase64()),"metadata update keeps photo");

@@ -3,7 +3,7 @@ package vn.kma.agent;
 import java.util.*;
 import java.util.function.Supplier;
 
-/** Slots remain stable while returned cards receive fresh cryptographic identities. */
+/** Slots remain pending after return until an explicit card reset rotates its identity. */
 public final class VirtualCardInventory {
     private static final class Entry {
         final String slot=UUID.randomUUID().toString();
@@ -29,13 +29,7 @@ public final class VirtualCardInventory {
         for(var entry:entries){
             String state=view.get("state_"+entry.id);
             if(state==null)continue;
-            if("RETURNED".equals(state)&&admin){
-                CardClient fresh=factory.get();
-                String id=fresh.readIdentity().cardIdentifier();
-                if(!identifiers.add(id))throw new CardOperationException("DUPLICATE_CARD_ID",409,"Card ID bị trùng.");
-                try{entry.client.deleteMockState();}catch(java.io.IOException e){throw new CardOperationException("MOCK_STORAGE_FAILED",503,"Không xóa được thẻ cũ.");}
-                entry.client=fresh;entry.id=id;entry.state="FREE";
-            }else entry.state=state;
+            entry.state=state;
         }
         if(admin&&entries.stream().noneMatch(e->e.state.equals("FREE")))add(factory.get());
     }

@@ -5,7 +5,7 @@ const BASE = 'http://127.0.0.1:18787';
 const CLIENT_HEADER = 'kma-idp-web-v1';
 
 export class AgentError extends Error {
-  constructor(code, status = 0, detail = {}) { super(code); this.code = code; this.status = status; Object.assign(this, detail); }
+  constructor(code, status = 0, detail = {}) { super(code); this.code = code; this.status = status; this.source = 'agent'; Object.assign(this, detail); }
 }
 
 async function request(method, path, body, onProgress) {
@@ -25,7 +25,7 @@ async function request(method, path, body, onProgress) {
     const reader=response.body.getReader(),decoder=new TextDecoder();let pending='',result,finished=false;
     function event(line){if(!line.trim())return;const item=JSON.parse(line);
       if(item.type==='progress')onProgress?.(item.percent);
-      if(item.type==='error')throw new AgentError(item.errorCode||'PHOTO_TRANSFER_INTERRUPTED');
+      if(item.type==='error')throw new AgentError(item.errorCode||'PHOTO_TRANSFER_INTERRUPTED',item.httpStatus||0,{statusWord:item.statusWord,remainingTries:item.remainingTries});
       if(item.type==='result'){result=item.data;finished=true;}
     }
     try {while(true){const {done,value}=await reader.read();pending+=decoder.decode(value,{stream:!done});let split;

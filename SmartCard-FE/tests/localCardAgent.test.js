@@ -71,3 +71,14 @@ test('portrait transfer rejects incomplete stream and explicit card errors', asy
     await assert.rejects(agent.provision('test-puk',{},()=>{}), e=>e.code==='CARD_MEMORY_INSUFFICIENT');
   } finally { globalThis.fetch=original; }
 });
+
+test('portrait stream preserves error code, HTTP status, and APDU status word', async () => {
+  const original=globalThis.fetch;
+  globalThis.fetch=async()=>new Response(JSON.stringify({
+    type:'error',errorCode:'PHOTO_PAYLOAD_INVALID',httpStatus:400,statusWord:'6A80'
+  })+'\n',{headers:{'Content-Type':'application/x-ndjson'}});
+  try {
+    await assert.rejects(agent.provision('test-puk',{},()=>{}),error=>
+      error.code==='PHOTO_PAYLOAD_INVALID'&&error.status===400&&error.statusWord==='6A80'&&error.source==='agent');
+  } finally { globalThis.fetch=original; }
+});

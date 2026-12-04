@@ -32,7 +32,7 @@ public final class InstallApplet {
         try {
             var channel = card.getBasicChannel();
             var select = channel
-                    .transmit(new CommandAPDU(0, 0xA4, 4, 0, HexFormat.of().parseHex("F04B4D4149445001"), 256));
+                    .transmit(new CommandAPDU(0, 0xA4, 4, 0, HexFormat.of().parseHex("A0000000010404"), 256));
             if (select.getSW() == 0x9000) {
                 boolean replace=args.length>2&&"--replace".equals(args[2]);
                 if(!replace){
@@ -44,11 +44,11 @@ public final class InstallApplet {
                     System.out.println("Portrait-capable applet already installed; retained existing card identity.");return;
                 }
                 System.out.println("Replacing applet: old card identity, keys and profile will be erased.");
-                service.openSession("aid:A000000151000000").uninstall("aid:F04B4D4149445001").unload("aid:F04B4D41494450").close().run(channel);
+                service.openSession("aid:A000000151000000").uninstall("aid:A0000000010404").unload("aid:A00000000104").close().run(channel);
             }
-            service.openSession("aid:A000000151000000").load("aid:F04B4D41494450", CAPFile.from(args[0]).getBytes())
-                    .install("aid:F04B4D41494450", "aid:F04B4D4149445001", "aid:F04B4D4149445001").close().run(channel);
-            if (channel.transmit(new CommandAPDU(0, 0xA4, 4, 0, HexFormat.of().parseHex("F04B4D4149445001"), 256))
+            service.openSession("aid:A000000151000000").load("aid:A00000000104", CAPFile.from(args[0]).getBytes())
+                    .install("aid:A00000000104", "aid:A0000000010404", "aid:A0000000010404").close().run(channel);
+            if (channel.transmit(new CommandAPDU(0, 0xA4, 4, 0, HexFormat.of().parseHex("A0000000010404"), 256))
                     .getSW() != 0x9000)
                 throw new IllegalStateException("Applet selection failed after install");
             var capability=channel.transmit(new CommandAPDU(0x80,0x60,0,0,5));

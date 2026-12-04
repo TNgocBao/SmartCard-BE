@@ -64,6 +64,6 @@ public class CardAgentController {
         var card=db.one("SELECT c.id,c.account_id FROM credential c JOIN smart_card_credential s ON s.credential_id=c.id WHERE s.card_identifier=? AND c.status='ACTIVE' AND s.status='ACTIVE'",cardIdentifier);
         accounts.revokeCredential(user.accountId(),card.get("id").toString());
         db.jdbc.update("UPDATE smart_card_credential SET revoke_reason='RETURN_TO_POOL' WHERE credential_id=?",card.get("id"));
-        return Map.of("status","RETURNED");
+        return Map.of("status","RETURNED","cardIdentifier",cardIdentifier,"requiresReset",true);
     }
 }

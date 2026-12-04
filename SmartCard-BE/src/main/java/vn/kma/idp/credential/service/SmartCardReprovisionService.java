@@ -68,7 +68,7 @@ public class SmartCardReprovisionService {
     public Map<String, Object> lookup(String cardIdentifier) {
         String id = normalizeCardIdentifier(cardIdentifier);
         var rows = db.jdbc.queryForList(
-            "SELECT c.account_id AS account_id, a.username AS username, p.display_name AS full_name, s.status AS status " +
+            "SELECT c.account_id AS account_id, a.username AS username, p.display_name AS full_name, s.status AS status, s.public_key_spki AS public_key_spki " +
             "FROM smart_card_credential s JOIN credential c ON c.id = s.credential_id " +
             "JOIN account a ON a.id = c.account_id " +
             "JOIN identity i ON i.id = a.identity_id " +
@@ -82,6 +82,7 @@ public class SmartCardReprovisionService {
         result.put("username", row.get("username"));
         result.put("fullName", row.get("full_name"));
         result.put("status", row.get("status"));
+        result.put("fingerprintSha256", fingerprintOf(row.get("public_key_spki").toString()));
         return result;
     }
 

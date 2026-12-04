@@ -1,6 +1,6 @@
 # APDU protocol v1
 
-AID applet: `F04B4D4149445001`. CLA nghiệp vụ: `80`, P1/P2: `00`. SELECT dùng ISO `00 A4 04 00`.
+AID applet trên Oracle simulator: `A0000000010404`. CLA nghiệp vụ: `80`, P1/P2: `00`. SELECT dùng ISO `00 A4 04 00`. MOCK giữ AID riêng trong simulator in-memory.
 
 | INS | Input | Output | Điều kiện |
 |---|---|---|---|

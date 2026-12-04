@@ -75,6 +75,7 @@
   "CARD_CONNECTION_FAILED": "Không kết nối được thẻ. Kiểm tra đầu đọc, simulator và việc cài applet.",
   "ACCOUNT_ALREADY_HAS_ACTIVE_CARD": "Tài khoản đã có một thẻ đang hoạt động. Hãy thu hồi thẻ cũ hoặc dùng Reset & nạp lại thẻ để thay thế.",
   "CARD_IDENTIFIER_RETIRED": "Mã thẻ này đã được thu hồi và được giữ trong lịch sử. Hãy reset thẻ để sinh mã và khóa mới trước khi cấp lại.",
+  "CARD_RESET_REQUIRED": "Thẻ đã bị thu hồi. Hãy reset thẻ, xác nhận Card ID mới rồi mới gán lại.",
   "CARD_ALREADY_ASSIGNED": "Thẻ đã được gán cho một tài khoản. Hãy kiểm tra chủ thẻ hoặc dùng thẻ chưa phát hành.",
   "ACCOUNT_NOT_ENROLLABLE": "Tài khoản đích chưa sẵn sàng để gán thẻ. Kiểm tra trạng thái tài khoản.",
   "SIMULATOR_DISABLED": "Simulator không được phép ở chế độ hiện tại. Hãy dùng thẻ vật lý PC/SC.",

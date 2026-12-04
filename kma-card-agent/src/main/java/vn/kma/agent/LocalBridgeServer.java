@@ -305,7 +305,15 @@ public final class LocalBridgeServer {
                         catch(IOException e){throw new java.io.UncheckedIOException(e);}
                     },authorizedCardIdentifier(exchange));
                     writeEvent(exchange,Map.of("type","result","data",profileBody(profile)));
-                } catch(CardOperationException e){writeEvent(exchange,Map.of("type","error","errorCode",e.getErrorCode()));}
+                } catch(CardOperationException e){
+                    var error=new LinkedHashMap<String,Object>();
+                    error.put("type","error");
+                    error.put("errorCode",e.getErrorCode());
+                    error.put("httpStatus",e.getHttpStatus());
+                    if(e.getStatusWordHex()!=null)error.put("statusWord",e.getStatusWordHex());
+                    if(e.getRemainingTries()!=null)error.put("remainingTries",e.getRemainingTries());
+                    writeEvent(exchange,error);
+                }
                 catch(java.io.UncheckedIOException e){return;}
                 return;
             }

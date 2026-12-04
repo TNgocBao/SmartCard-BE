@@ -44,7 +44,7 @@ Không nên công khai một bridge dùng chung để nhiều người gửi PIN
 
 ## 3. Contract APDU v1 cần tương thích
 
-Applet hiện tại dùng AID `F04B4D4149445001`, CLA nghiệp vụ `80`, P1/P2 `00`. Dữ liệu nhiều byte dùng byte order big-endian theo encoding RSA/X.509 thông thường.
+Applet trên Oracle simulator dùng AID `A0000000010404`, CLA nghiệp vụ `80`, P1/P2 `00`. MOCK giữ AID riêng trong simulator in-memory. Dữ liệu nhiều byte dùng byte order big-endian theo encoding RSA/X.509 thông thường.
 
 | Thao tác | APDU/INS | Input | Response thành công |
 |---|---|---|---|

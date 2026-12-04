@@ -7,7 +7,7 @@ $sim = $env:JC_HOME_SIMULATOR
 New-Item -ItemType Directory -Force -Path "$PSScriptRoot\build\classes", "$PSScriptRoot\build\cap", "$PSScriptRoot\build\tools" | Out-Null
 & "$env:JAVA_HOME\bin\javac.exe" -g -source 10 -target 10 -Xlint:-options -cp "$tools\lib\api_classic-3.2.0.jar" -d "$PSScriptRoot\build\classes" "$PSScriptRoot\src\kma\idp\card\IdentityApplet.java" "$PSScriptRoot\src\kma\idp\card\PortraitStore.java"
 if ($LASTEXITCODE -ne 0) { throw 'Applet compilation failed' }
-& "$env:JAVA_HOME\bin\java.exe" "-Djc.home=$tools" -cp "$tools\lib\*" com.sun.javacard.converter.Main -i -classdir "$PSScriptRoot\build\classes" -applet '0xF0:0x4B:0x4D:0x41:0x49:0x44:0x50:0x01' kma.idp.card.IdentityApplet -out CAP EXP JCA -d "$PSScriptRoot\build\cap" -target 3.2.0 kma.idp.card '0xF0:0x4B:0x4D:0x41:0x49:0x44:0x50' 1.1
+& "$env:JAVA_HOME\bin\java.exe" "-Djc.home=$tools" -cp "$tools\lib\*" com.sun.javacard.converter.Main -i -classdir "$PSScriptRoot\build\classes" -applet '0xA0:0x00:0x00:0x00:0x01:0x04:0x04' kma.idp.card.IdentityApplet -out CAP EXP JCA -d "$PSScriptRoot\build\cap" -target 3.2.0 kma.idp.card '0xA0:0x00:0x00:0x00:0x01:0x04' 1.1
 if ($LASTEXITCODE -ne 0) { throw 'CAP conversion failed' }
 & "$env:JAVA_HOME\bin\javac.exe" -p "$sim\client\AMService\amservice.jar;$sim\client\COMService\socketprovider.jar" --add-modules ALL-MODULE-PATH -d "$PSScriptRoot\build\tools" "$PSScriptRoot\tools\InstallApplet.java"
 if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }

@@ -11,7 +11,7 @@ import PortraitPicker from './PortraitPicker.jsx';
 import './styles.css';
 
 const labels = { id:'Mã định danh', username:'Tên đăng nhập', display_name:'Họ và tên', email:'Email', status:'Trạng thái', created_at:'Ngày tạo', updated_at:'Cập nhật', last_used_at:'Dùng gần nhất', expires_at:'Hết hạn', credential_type:'Phương thức', authenticator_class:'Loại bộ xác thực', credential_name:'Tên phương thức', registered_at:'Ngày đăng ký', revoked_at:'Thu hồi lúc', transport:'Kết nối', aaguid:'AAGUID', resident_key:'Passkey lưu trên thiết bị', backup_eligible:'Cho phép sao lưu', backup_state:'Đã sao lưu', role_code:'Mã vai trò', role_name:'Tên vai trò', permission_code:'Mã quyền', permission_name:'Tên quyền', description:'Mô tả', is_active:'Hoạt động', is_system:'Vai trò hệ thống', account:'Tài khoản', person:'Hồ sơ', identity:'Định danh', credential:'Phương thức xác thực', application:'Ứng dụng', idp_session:'Phiên đăng nhập', audit_log:'Sự kiện bảo mật', tables:'Loại dữ liệu', algorithm:'Thuật toán', not_before:'Có hiệu lực từ', kid:'Mã khóa', ip_address:'Địa chỉ IP', user_agent:'Thiết bị', authenticated_at:'Xác thực lúc', aal:'Mức xác thực', role_id:'Vai trò', account_id:'Tài khoản', organization_id:'Tổ chức', application_id:'Ứng dụng', assigned_at:'Ngày cấp', valid_from:'Hiệu lực từ', valid_until:'Hiệu lực đến', session_id:'Phiên', last_seen_at:'Hoạt động gần nhất' };
-const statuses = { ACTIVE:'Đang hoạt động', LOCKED:'Đã khóa', PENDING_ACTIVATION:'Chờ kích hoạt', REVOKED:'Đã thu hồi', EXPIRED:'Hết hạn', NEXT:'Sẵn sàng', RETIRED:'Ngừng ký', INACTIVE:'Ngừng hoạt động' };
+const statuses = { ACTIVE:'Đang hoạt động', LOCKED:'Đã khóa', PENDING_ACTIVATION:'Chờ kích hoạt', REVOKED:'Đã thu hồi', EXPIRED:'Hết hạn', NEXT:'Sẵn sàng', RETIRED:'Ngừng ký', INACTIVE:'Ngừng hoạt động', FREE:'Trống', ASSIGNED:'Đã cấp', RETURNED:'Chờ reset' };
 const credentialClasses = { PASSWORD:'Mật khẩu', TOTP:'Authenticator', SMART_CARD:'Thẻ thông minh', WEBAUTHN:'Passkey / Security Key', PLATFORM:'Passkey trên thiết bị', 'CROSS-PLATFORM':'Security Key' };
 const nav = [ ['overview','Tổng quan',LayoutDashboard], ['accounts','Tài khoản',Users,'idp.manage'], ['card','Thẻ thông minh',CreditCard], ['credentials','Bảo mật của tôi',Fingerprint], ['sessions','Phiên đăng nhập',Monitor], ['roles','Vai trò & quyền',Layers,'role.read'], ['keys','Khóa ký',LockKeyhole,'key.read'], ['resources','Dữ liệu hệ thống',Database,'idp.manage'], ['guide','Hướng dẫn',BookOpen] ];
 function pretty(key) { return labels[key] || key.replaceAll('_',' '); }
@@ -179,13 +179,13 @@ function App() {
     const selected=result.data.find(item=>item.cardIdentifier===selectedCardId)||result.data.find(item=>item.status==='FREE')||result.data[0];
     const id=selected?.cardIdentifier||'';
     setSelectedCardId(id);agent.select(id||null);
-    if(!selected||card?.cardIdentifier!==id){setCard(null);setCardProfile(null);}
+    if(!selected||card?.cardIdentifier!==id||selected.status==='RETURNED'||selected.status==='REVOKED'){setCard(null);setCardProfile(null);}
   }
   function chooseVirtualCard(id){
     setSelectedCardId(id);agent.select(id);setCard(null);setCardProfile(null);
   }
   function returnVirtualCard(item){
-    confirm('Gỡ và trả thẻ về kho','Thu hồi liên kết, xóa dữ liệu và tạo khóa mới trước khi cấp lại thẻ này?',async()=>{
+    confirm('Thu hồi thẻ','Chỉ thu hồi quyền sử dụng thẻ trên Backend; thao tác này không xóa dữ liệu hoặc đổi khóa trên thẻ. Cần đặt thẻ vào đầu đọc, chọn Reset & nạp lại bằng PUK để tạo Card ID mới trước khi gán lại.',async()=>{
       await api.call('POST',`/api/v1/smart-cards/${endpoint(item.cardIdentifier)}/return`,{});
       await refreshVirtualCards();
     });
@@ -196,6 +196,7 @@ function App() {
     if(current.cardIdentifier!==identity.cardIdentifier||current.publicKeySpki!==identity.publicKeySpki)throw {code:'CARD_CHANGED'};
   }
   async function readCardProfile(){
+    setCardProfile(null);
     await requireCurrentCard(card);
     setCardProfile(await agent.profile());
   }
@@ -218,13 +219,20 @@ function App() {
     setCardRecords({cards:cards.data,history:history.data});
   }
   async function enrollCard(){
+    const identity=card, mode=transport;
+    const slot=virtualCards.find(item=>item.cardIdentifier===identity.cardIdentifier);
+    if(mode==='SIMULATOR'&&slot?.status!=='FREE')throw {code:'CARD_RESET_REQUIRED'};
     // Fetch every page so account choice never silently omits users beyond the first page.
     const accounts=[];let p=0;while(true){const r=await api.call('GET',`/api/v1/smart-cards/assignable-accounts?page=${p++}`);accounts.push(...r.data);if(accounts.length>=r.totalElements||r.data.length<100)break;}
-    const identity=card, mode=transport;
     show({title:'Gán thẻ cho tài khoản',description:'Mỗi tài khoản chỉ có một thẻ đang hoạt động; mỗi thẻ chỉ được gán cho một tài khoản. Nếu tài khoản đã có thẻ, hãy thu hồi thẻ cũ hoặc dùng Reset & nạp lại thẻ. Đối chiếu người nhận và fingerprint trước khi xác nhận.',content:<div className="callout"><strong>Fingerprint SHA-256</strong><code>{identity.fingerprintSha256}</code></div>,fields:[textField('account','Tài khoản',{options:accounts.map(a=>({value:a.id,label:`${a.username} · ${statuses[a.status]||a.status}`}))})],button:'Xác nhận gán thẻ',submit:async v=>{const current=await agent.identity(mode);if(current.cardIdentifier!==identity.cardIdentifier||current.publicKeySpki!==identity.publicKeySpki)throw {code:'CARD_CHANGED'};await api.call('POST',`/api/v1/accounts/${endpoint(v.account)}/smart-cards`,{cardIdentifier:identity.cardIdentifier,publicKeySpki:identity.publicKeySpki,transport:mode});setCard(null);await refreshVirtualCards();toast('Đã gán thẻ và kích hoạt tài khoản.');}});
   }
   async function doReprovision(accountId,newIdentity,oldCardIdentifier,transport,reason,initialPin){
     await requireCurrentCard(newIdentity,transport);
+    const existing=await api.call('GET',`/api/v1/smart-cards/lookup?cardIdentifier=${encodeURIComponent(newIdentity.cardIdentifier)}`);
+    if(existing.assigned){
+      if(existing.accountId===accountId&&existing.fingerprintSha256===newIdentity.fingerprintSha256)return {status:'ACTIVE',cardIdentifier:newIdentity.cardIdentifier};
+      throw {code:'CARD_ALREADY_ASSIGNED'};
+    }
     const challenge=await api.call('POST',`/api/v1/accounts/${endpoint(accountId)}/smart-cards/enrollment-challenge`,{cardIdentifier:newIdentity.cardIdentifier,publicKeySpki:newIdentity.publicKeySpki,transport});
     const signed=await agent.sign(challenge.payload,initialPin,transport);
     return await api.call('POST',`/api/v1/accounts/${endpoint(accountId)}/smart-cards/reprovision`,{oldCardIdentifier,challengeId:challenge.challengeId,cardIdentifier:newIdentity.cardIdentifier,publicKeySpki:newIdentity.publicKeySpki,transport,popSignature:signed.signature,reason});
@@ -244,12 +252,16 @@ function App() {
         userCode:v.userCode,fullName:v.fullName,orgUnit:v.orgUnit||'',issuedAt:new Date().toISOString()
       }};
       setPendingReprovision(pending);
+      await refreshVirtualCards();
+      setCard(newIdentity);
       await requireCurrentCard(newIdentity);
       setCardProfile(await agent.provision(v.adminPuk,pending.profile));
       setPendingReprovision({...pending,profile:null});
       await doReprovision(v.account,newIdentity,oldIdentity.cardIdentifier,transport,pending.reason,v.initialPin);
+      await refreshVirtualCards();
+      setCard(newIdentity);
       setPendingReprovision(null);
-      await refreshVirtualCards();toast('Đã reset, nạp hồ sơ và đồng bộ thẻ.');
+      toast('Đã reset, nạp hồ sơ và đồng bộ thẻ.');
     }});
   }
   function retryReprovision(){
@@ -262,6 +274,8 @@ function App() {
         setPendingReprovision({...pending,profile:null});
       }
       await doReprovision(pending.accountId,pending.newIdentity,pending.oldCardIdentifier,pending.transport,pending.reason,v.initialPin);
+      await refreshVirtualCards();
+      setCard(pending.newIdentity);
       setPendingReprovision(null);toast('Đã đồng bộ credential mới.');
     }});
   }
@@ -274,6 +288,7 @@ function App() {
   function resourceForm(row){const entry=catalog.find(c=>c.table===resource);const writable=entry.columns.filter(k=>!['id','created_at','updated_at'].includes(k));show({title:row?'Cập nhật bản ghi':'Thêm bản ghi',description:`${pretty(resource)} · Chỉ nhập các trường cần lưu. Giá trị JSON như true, false, số và null sẽ giữ đúng kiểu dữ liệu.`,wide:true,initial:row?Object.fromEntries(writable.filter(k=>row[k]!=null).map(k=>[k,typeof row[k]==='string'?row[k]:JSON.stringify(row[k])])):{},fields:writable.map(k=>textField(k,pretty(k),{required:!row&&entry.required.includes(k),hint:k.endsWith('_id')?'Mã UUID của bản ghi liên quan.':undefined})),button:'Lưu bản ghi',submit:async v=>{const payload={};for(const [k,value]of Object.entries(v)){if(row&&String(value)===(typeof row[k]==='string'?row[k]:JSON.stringify(row[k])))continue;if(value==='')continue;let parsed=value;if(/^(true|false|null|-?\d+(\.\d+)?)$/.test(value))parsed=JSON.parse(value);payload[k]=parsed;}if(!Object.keys(payload).length)throw {code:'INVALID_FIELDS'};await api.call(row?'PATCH':'POST',`/api/v1/management/resources/${endpoint(resource)}${row?'/'+endpoint(row.id):''}`,payload);await load();toast('Đã lưu bản ghi.');}});}
 
   const disabled=busy;
+  const selectedCardSlot=virtualCards.find(item=>item.cardIdentifier===card?.cardIdentifier);
   const currentNav=nav.find(n=>n[0]===page);
   const descriptions={overview:'Theo dõi định danh và truy cập, trong một không gian rõ ràng.',accounts:'Quản lý tài khoản, kích hoạt và quyền truy cập của người dùng.',card:'Kết nối, xác minh và quản lý thẻ theo từng bước.',credentials:'Quản lý các phương thức giúp bảo vệ tài khoản của bạn.',sessions:'Kiểm tra các thiết bị và chủ động kết thúc phiên truy cập.',roles:'Tổ chức vai trò và kiểm soát quyền trong hệ thống.',keys:'Theo dõi và quản lý vòng đời khóa ký xác thực.',resources:'Tra cứu và cập nhật các tài nguyên cấu hình nâng cao.',guide:'Bắt đầu nhanh và thực hiện các quy trình thường dùng.'};
   return <><div className={`app-shell ${!me?'guest':''}`}>
@@ -287,10 +302,10 @@ function App() {
       {page==='card'&&<>
         {transport==='SIMULATOR'&&<section className="panel card-inventory-panel">
           <div className="section-title"><h2>{allowed('card.inventory.read')?'Kho thẻ ảo':'Thẻ được cấp cho tôi'}</h2><Btn disabled={busy} onClick={()=>run(refreshVirtualCards)}>Làm mới</Btn></div>
-          {virtualCards.length?<><label className="field"><span>Thẻ đang chọn</span><select value={selectedCardId} disabled={busy} onChange={e=>chooseVirtualCard(e.target.value)}>{virtualCards.map(item=><option key={item.slotId} value={item.cardIdentifier}>{item.cardIdentifier} · {item.status==='FREE'?'Trống':item.status==='ASSIGNED'?'Đã cấp':'Đã thu hồi'}</option>)}</select></label>
-          <DataTable rows={virtualCards} columns={['cardIdentifier','status','accountId']} busy={busy} filter={false} actions={item=>allowed('card.manage')&&item.status==='ASSIGNED'&&<Btn disabled={busy} onClick={()=>returnVirtualCard(item)}>Gỡ và trả kho</Btn>}/></>:<p>Bạn chưa được cấp thẻ.</p>}
+          {virtualCards.length?<><label className="field"><span>Thẻ đang chọn</span><select value={selectedCardId} disabled={busy} onChange={e=>chooseVirtualCard(e.target.value)}>{virtualCards.map(item=><option key={item.slotId} value={item.cardIdentifier}>{item.cardIdentifier} · {item.status==='FREE'?'Trống':item.status==='ASSIGNED'?'Đã cấp':item.status==='RETURNED'?'Chờ reset':'Đã thu hồi'}</option>)}</select></label>
+          <DataTable rows={virtualCards} columns={['cardIdentifier','status','accountId']} busy={busy} filter={false} actions={item=>allowed('card.manage')&&item.status==='ASSIGNED'&&<Btn disabled={busy} onClick={()=>returnVirtualCard(item)}>Thu hồi</Btn>}/></>:<p>Bạn chưa được cấp thẻ.</p>}
         </section>}
-<div className="stepper">{['Kết nối đầu đọc','Đọc & đối chiếu thẻ','Gán tài khoản / đổi PIN'].map((s,i)=><div key={s} className={i===0||card?'done':''}><span>{card&&i<2?<Check size={15}/>:i+1}</span>{s}</div>)}</div><div className="two-column"><section className="panel"><div className="panel-title"><CreditCard size={22}/><h2>Kết nối thẻ</h2></div><p className="muted">Chọn đúng thiết bị trước khi bắt đầu.</p><label className="field"><span>Loại đầu đọc</span><select value={transport} disabled={busy} onChange={e=>{setTransport(e.target.value);setCard(null);setCardProfile(null);setVirtualCards([]);setSelectedCardId('');agent.select(null);}}><option value="SIMULATOR">Giả lập · MOCK hoặc Oracle</option><option value="PCSC">Đầu đọc thẻ vật lý · PC/SC</option></select></label><Btn kind="primary" icon={CreditCard} disabled={busy||(transport==='SIMULATOR'&&!selectedCardId)} onClick={()=>run(readCard)}>Đọc thông tin thẻ</Btn><div className="card-visual"><span>KMA IDENTITY</span><CreditCard size={38} strokeWidth={1}/><strong>{card?card.cardIdentifier.match(/.{1,4}/g).join(' '):'•••• •••• •••• ••••'}</strong><small>SMART CARD · RSA 2048</small></div></section><section className="panel"><div className="panel-title"><Fingerprint size={22}/><h2>Định danh & thao tác</h2></div>{card?<><dl><dt>Định danh thẻ</dt><dd><code>{card.cardIdentifier}</code></dd><dt>Fingerprint SHA-256</dt><dd><code>{card.fingerprintSha256}</code></dd></dl><p className="muted">Đối chiếu fingerprint với thẻ của người nhận trước khi gán.</p><div className="button-row">{allowed('card.manage')&&<Btn kind="primary" disabled={busy} onClick={()=>run(enrollCard)}>Gán thẻ cho tài khoản</Btn>}{allowed('card.manage')&&<Btn disabled={busy||!!pendingReprovision} onClick={()=>run(reprovisionCard)}>Reset & nạp lại thẻ</Btn>}<Btn disabled={busy||(!allowed('card.manage')&&virtualCards.find(item=>item.cardIdentifier===card?.cardIdentifier)?.accountId!==me?.data?.id)} onClick={()=>show({title:'Đổi PIN trên thẻ',description:'PIN thay đổi trực tiếp trên thẻ đang kết nối. Ghi nhớ PIN mới trước khi hoàn tất.',fields:[pinField('pin','PIN hiện tại'),pinField('newPin','PIN mới'),pinField('confirmPin','Nhập lại PIN mới')],button:'Đổi PIN',submit:async v=>{if(v.newPin!==v.confirmPin)throw {code:'VALIDATION_ERROR'};await requireCurrentCard(card);await agent.changePin(v.pin,v.newPin,transport);toast('Đã đổi PIN trên thẻ.');}})}>Đổi PIN</Btn>{pendingReprovision&&<Btn kind="text-danger" disabled={busy} onClick={retryReprovision}>Thử đồng bộ lại với Backend</Btn>}</div></>:<Empty text="Chưa đọc thẻ" detail="Thông tin thẻ và các thao tác sẽ xuất hiện sau khi đọc thành công."/>}</section></div><div className="two-column card-details-grid">
+<div className="stepper">{['Kết nối đầu đọc','Đọc & đối chiếu thẻ','Gán tài khoản / đổi PIN'].map((s,i)=><div key={s} className={i===0||card?'done':''}><span>{card&&i<2?<Check size={15}/>:i+1}</span>{s}</div>)}</div><div className="two-column"><section className="panel"><div className="panel-title"><CreditCard size={22}/><h2>Kết nối thẻ</h2></div><p className="muted">Chọn đúng thiết bị trước khi bắt đầu.</p><label className="field"><span>Loại đầu đọc</span><select value={transport} disabled={busy} onChange={e=>{setTransport(e.target.value);setCard(null);setCardProfile(null);setVirtualCards([]);setSelectedCardId('');agent.select(null);}}><option value="SIMULATOR">Giả lập · MOCK hoặc Oracle</option><option value="PCSC">Đầu đọc thẻ vật lý · PC/SC</option></select></label><Btn kind="primary" icon={CreditCard} disabled={busy||(transport==='SIMULATOR'&&!selectedCardId)} onClick={()=>run(readCard)}>Đọc thông tin thẻ</Btn><div className="card-visual"><span>KMA IDENTITY</span><CreditCard size={38} strokeWidth={1}/><strong>{card?card.cardIdentifier.match(/.{1,4}/g).join(' '):'•••• •••• •••• ••••'}</strong><small>SMART CARD · RSA 2048</small></div></section><section className="panel"><div className="panel-title"><Fingerprint size={22}/><h2>Định danh & thao tác</h2></div>{card?<><dl><dt>Định danh thẻ</dt><dd><code>{card.cardIdentifier}</code></dd><dt>Fingerprint SHA-256</dt><dd><code>{card.fingerprintSha256}</code></dd></dl><p className="muted">Đối chiếu fingerprint với thẻ của người nhận trước khi gán.</p>{selectedCardSlot?.status==='RETURNED'&&<div className="callout"><strong>Thẻ đã thu hồi</strong><p>Card ID này không thể gán lại. Hãy reset thẻ và xác nhận Card ID mới trước khi tiếp tục.</p></div>}{selectedCardSlot?.status==='REVOKED'&&<div className="callout"><strong>Thẻ đã bị thu hồi</strong><p>Thẻ này không thể gán lại. Hãy reset thẻ và xác nhận Card ID mới trước khi tiếp tục.</p></div>}<div className="button-row">{allowed('card.manage')&&<Btn kind="primary" disabled={busy||(transport==='SIMULATOR'&&selectedCardSlot?.status!=='FREE')} onClick={()=>run(enrollCard)}>Gán thẻ cho tài khoản</Btn>}{allowed('card.manage')&&<Btn disabled={busy||!!pendingReprovision} onClick={()=>run(reprovisionCard)}>Reset & nạp lại thẻ</Btn>}<Btn disabled={busy||(!allowed('card.manage')&&virtualCards.find(item=>item.cardIdentifier===card?.cardIdentifier)?.accountId!==me?.data?.id)} onClick={()=>show({title:'Đổi PIN trên thẻ',description:'PIN thay đổi trực tiếp trên thẻ đang kết nối. Ghi nhớ PIN mới trước khi hoàn tất.',fields:[pinField('pin','PIN hiện tại'),pinField('newPin','PIN mới'),pinField('confirmPin','Nhập lại PIN mới')],button:'Đổi PIN',submit:async v=>{if(v.newPin!==v.confirmPin)throw {code:'VALIDATION_ERROR'};await requireCurrentCard(card);await agent.changePin(v.pin,v.newPin,transport);toast('Đã đổi PIN trên thẻ.');}})}>Đổi PIN</Btn>{pendingReprovision&&<Btn kind="text-danger" disabled={busy} onClick={retryReprovision}>Thử đồng bộ lại với Backend</Btn>}</div></>:<Empty text="Chưa đọc thẻ" detail="Thông tin thẻ và các thao tác sẽ xuất hiện sau khi đọc thành công."/>}</section></div><div className="two-column card-details-grid">
         <section className="panel">
           <div className="panel-title"><CreditCard size={22}/><h2>Hồ sơ lưu trên thẻ</h2></div>
           <p className="muted">Nạp hồ sơ và ảnh dành cho vai trò có quyền Quản lý cấp phát thẻ hoặc Quản trị toàn hệ thống. Thao tác cần PUK quản trị của thẻ; PUK khác với PIN đăng nhập.</p>

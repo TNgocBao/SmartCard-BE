@@ -22,3 +22,14 @@ test('password and PUK errors identify the precise failure', () => {
 test('unexpected server errors keep the request ID', () => {
   assert.match(formatError({ code: 'INTERNAL_ERROR', status: 500, requestId: 'trace' }), /Mã tra cứu: trace$/);
 });
+
+test('agent errors show the error code, HTTP status, and APDU status word', () => {
+  assert.equal(
+    formatError({ source: 'agent', code: 'PHOTO_PAYLOAD_INVALID', status: 400, statusWord: '6A80' }),
+    'Dữ liệu hồ sơ hoặc ảnh không hợp lệ. (PHOTO_PAYLOAD_INVALID; HTTP 400; SW 6A80)'
+  );
+  assert.equal(
+    formatError({ source: 'agent', code: 'PUK_INVALID', status: 401, remainingTries: 3, statusWord: '63C3' }),
+    'PUK không đúng. Còn 3 lần thử. (PUK_INVALID; HTTP 401; SW 63C3)'
+  );
+});
