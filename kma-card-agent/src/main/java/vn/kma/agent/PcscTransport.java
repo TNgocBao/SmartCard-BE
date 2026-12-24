@@ -10,8 +10,9 @@ import javax.smartcardio.ResponseAPDU;
 import javax.smartcardio.TerminalFactory;
 
 /**
- * Tầng Transport làm việc với đầu đọc NFC/SmartCard thật thông qua chuẩn PC/SC (javax.smartcardio).
- * Yêu cầu đầu đọc hỗ trợ ISO 7816-4 / ISO 14443-4 (ISO-DEP / T=CL).
+ * Tầng Transport làm việc với đầu đọc NFC/SmartCard thật thông qua chuẩn PC/SC
+ * (javax.smartcardio). Yêu cầu đầu đọc hỗ trợ ISO 7816-4 / ISO 14443-4 (ISO-DEP
+ * / T=CL).
  */
 public final class PcscTransport implements CardTransport {
 
@@ -44,8 +45,7 @@ public final class PcscTransport implements CardTransport {
         try {
             CardTerminal terminal = findTerminalWithCard();
             if (terminal == null) {
-                throw new CardOperationException(
-                        "CARD_NOT_PRESENT", 404,
+                throw new CardOperationException("CARD_NOT_PRESENT", 404,
                         "Không phát hiện thẻ trên đầu đọc PC/SC. Vui lòng đặt thẻ NFC lên đầu đọc và thử lại.");
             }
             this.activeCard = terminal.connect("*");
@@ -53,8 +53,7 @@ public final class PcscTransport implements CardTransport {
         } catch (CardOperationException e) {
             throw e;
         } catch (CardException e) {
-            throw new CardOperationException(
-                    "PCSC_CONNECT_FAILED", 503,
+            throw new CardOperationException("PCSC_CONNECT_FAILED", 503,
                     "Không thể kết nối tới thẻ qua PC/SC: " + e.getMessage(), e);
         }
     }
@@ -68,8 +67,7 @@ public final class PcscTransport implements CardTransport {
             ResponseAPDU response = activeChannel.transmit(new CommandAPDU(commandApdu));
             return response.getBytes();
         } catch (CardException e) {
-            throw new CardOperationException(
-                    "PCSC_TRANSMIT_FAILED", 502,
+            throw new CardOperationException("PCSC_TRANSMIT_FAILED", 502,
                     "Lỗi truyền nhận APDU qua đầu đọc PC/SC (có thể thẻ đã bị nhấc ra giữa chừng).", e);
         }
     }

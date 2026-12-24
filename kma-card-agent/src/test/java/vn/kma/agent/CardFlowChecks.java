@@ -11,7 +11,7 @@ public final class CardFlowChecks {
     public static void main(String[] args) throws Exception {
         var card = new CardClient(new InMemorySimulatorTransport());
         var identity = card.readIdentity();
-        require(!card.readProfile().provisioned(), "new card should have no profile");
+        require(!card.readProfile("123456".toCharArray()).provisioned(), "new card should have no profile");
         try {
             card.provisionProfile("11111111".toCharArray(), "U01", "Demo User", "KMA", "2026");
             throw new AssertionError("wrong PUK accepted");
@@ -19,7 +19,7 @@ public final class CardFlowChecks {
             require(expected.getHttpStatus() == 401, "wrong PUK response");
         }
         card.provisionProfile("99999999".toCharArray(), "U01", "Demo User", "KMA", "2026");
-        require("Demo User".equals(card.readProfile().fullName()), "profile round trip");
+        require("Demo User".equals(card.readProfile("123456".toCharArray()).fullName()), "profile round trip");
         byte[] challenge = new byte[32];
         new SecureRandom().nextBytes(challenge);
         String payload = Base64.getEncoder().encodeToString(challenge);
@@ -30,7 +30,8 @@ public final class CardFlowChecks {
             require(expected.getHttpStatus() == 401, "wrong PIN response");
         }
         byte[] signature = Base64.getDecoder().decode(card.signChallenge(payload, "123456".toCharArray()));
-        var key = KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(Base64.getDecoder().decode(identity.publicKeySpki())));
+        var key = KeyFactory.getInstance("RSA")
+                .generatePublic(new X509EncodedKeySpec(Base64.getDecoder().decode(identity.publicKeySpki())));
         var verifier = Signature.getInstance("SHA256withRSA");
         verifier.initVerify(key);
         verifier.update(challenge);
@@ -43,7 +44,8 @@ public final class CardFlowChecks {
         } catch (CardOperationException expected) {
             require("PROFILE_TOO_LARGE".equals(expected.getErrorCode()), "oversized profile response");
         }
-        require("Demo User".equals(card.readProfile().fullName()), "invalid write changed profile");
+        require("Demo User".equals(card.readProfile("654321".toCharArray()).fullName()),
+                "invalid write changed profile");
         for (int attempt = 0; attempt < 5; attempt++) {
             try {
                 card.signChallenge(payload, "000000".toCharArray());
@@ -61,12 +63,13 @@ public final class CardFlowChecks {
         var reset = card.resetCard("99999999".toCharArray(), "123456".toCharArray());
         require(!identity.cardIdentifier().equals(reset.cardIdentifier()), "reset retained identity");
         require(!identity.publicKeySpki().equals(reset.publicKeySpki()), "reset retained RSA key");
-        require(!card.readProfile().provisioned(), "reset retained profile");
+        require(!card.readProfile("123456".toCharArray()).provisioned(), "reset retained profile");
         card.signChallenge(payload, "123456".toCharArray());
         System.out.println("CARD FLOW CHECKS PASSED");
     }
 
     private static void require(boolean condition, String message) {
-        if (!condition) throw new AssertionError(message);
+        if (!condition)
+            throw new AssertionError(message);
     }
 }

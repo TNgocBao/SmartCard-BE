@@ -12,20 +12,17 @@ import java.util.Properties;
 import java.util.Set;
 
 /**
- * Cấu hình cho KMA Local Card Agent.
- * Bắt buộc ràng buộc địa chỉ loopback (127.0.0.1) và danh sách Origin rõ ràng (không cho phép '*').
+ * Cấu hình cho KMA Local Card Agent. Bắt buộc ràng buộc địa chỉ loopback
+ * (127.0.0.1) và danh sách Origin rõ ràng (không cho phép '*').
  */
 public final class AgentConfig {
 
     public enum TransportMode {
-        MOCK,
-        SIMULATOR,
-        PCSC
+        MOCK, SIMULATOR, PCSC
     }
 
     public enum PinMode {
-        REQUEST_BODY,
-        NATIVE_DIALOG
+        REQUEST_BODY, NATIVE_DIALOG
     }
 
     private final String host;
@@ -56,7 +53,8 @@ public final class AgentConfig {
             String trimmed = item.trim();
             if (!trimmed.isEmpty()) {
                 if ("*".equals(trimmed)) {
-                    throw new IllegalArgumentException("Không được phép cấu hình wildcard '*' trong agent.allowedOrigins");
+                    throw new IllegalArgumentException(
+                            "Không được phép cấu hình wildcard '*' trong agent.allowedOrigins");
                 }
                 origins.add(trimmed);
             }
@@ -66,15 +64,17 @@ public final class AgentConfig {
         }
         this.allowedOrigins = Collections.unmodifiableSet(origins);
 
-        this.clientHeader = getProp(props, "agent.clientHeader", "KMA_AGENT_CLIENT_HEADER", "X-KMA-Bridge-Client").trim();
-        this.transportMode = TransportMode.valueOf(
-                getProp(props, "agent.transport", "KMA_AGENT_TRANSPORT", "MOCK").trim().toUpperCase());
+        this.clientHeader = getProp(props, "agent.clientHeader", "KMA_AGENT_CLIENT_HEADER", "X-KMA-Bridge-Client")
+                .trim();
+        this.transportMode = TransportMode
+                .valueOf(getProp(props, "agent.transport", "KMA_AGENT_TRANSPORT", "MOCK").trim().toUpperCase());
         this.simulatorHost = getProp(props, "simulator.host", "KMA_SIMULATOR_HOST", "127.0.0.1").trim();
         this.simulatorPort = Integer.parseInt(getProp(props, "simulator.port", "KMA_SIMULATOR_PORT", "9025").trim());
-        this.simulatorTimeoutMs = Integer.parseInt(getProp(props, "simulator.timeoutMs", "KMA_SIMULATOR_TIMEOUT_MS", "5000").trim());
+        this.simulatorTimeoutMs = Integer
+                .parseInt(getProp(props, "simulator.timeoutMs", "KMA_SIMULATOR_TIMEOUT_MS", "5000").trim());
         this.pcscReaderFilter = getProp(props, "pcsc.readerFilter", "KMA_PCSC_READER_FILTER", "").trim();
-        this.pinMode = PinMode.valueOf(
-                getProp(props, "agent.pinMode", "KMA_AGENT_PIN_MODE", "REQUEST_BODY").trim().toUpperCase());
+        this.pinMode = PinMode
+                .valueOf(getProp(props, "agent.pinMode", "KMA_AGENT_PIN_MODE", "REQUEST_BODY").trim().toUpperCase());
         this.appletAid = parseAid(getProp(props, "card.appletAid", "KMA_APPLET_AID", "F04B4D4149445001").trim());
     }
 
@@ -122,22 +122,55 @@ public final class AgentConfig {
             InetAddress address = InetAddress.getByName(host);
             if (!address.isLoopbackAddress()) {
                 throw new IllegalArgumentException(
-                        "Vi phạm bảo mật: agent.host chỉ được phép bind địa chỉ loopback (127.0.0.1), nhận được: " + host);
+                        "Vi phạm bảo mật: agent.host chỉ được phép bind địa chỉ loopback (127.0.0.1), nhận được: "
+                                + host);
             }
         } catch (IOException e) {
             throw new IllegalArgumentException("agent.host không hợp lệ: " + host, e);
         }
     }
 
-    public String getHost() { return host; }
-    public int getPort() { return port; }
-    public Set<String> getAllowedOrigins() { return allowedOrigins; }
-    public String getClientHeader() { return clientHeader; }
-    public TransportMode getTransportMode() { return transportMode; }
-    public String getSimulatorHost() { return simulatorHost; }
-    public int getSimulatorPort() { return simulatorPort; }
-    public int getSimulatorTimeoutMs() { return simulatorTimeoutMs; }
-    public String getPcscReaderFilter() { return pcscReaderFilter; }
-    public PinMode getPinMode() { return pinMode; }
-    public byte[] getAppletAid() { return appletAid.clone(); }
+    public String getHost() {
+        return host;
+    }
+
+    public int getPort() {
+        return port;
+    }
+
+    public Set<String> getAllowedOrigins() {
+        return allowedOrigins;
+    }
+
+    public String getClientHeader() {
+        return clientHeader;
+    }
+
+    public TransportMode getTransportMode() {
+        return transportMode;
+    }
+
+    public String getSimulatorHost() {
+        return simulatorHost;
+    }
+
+    public int getSimulatorPort() {
+        return simulatorPort;
+    }
+
+    public int getSimulatorTimeoutMs() {
+        return simulatorTimeoutMs;
+    }
+
+    public String getPcscReaderFilter() {
+        return pcscReaderFilter;
+    }
+
+    public PinMode getPinMode() {
+        return pinMode;
+    }
+
+    public byte[] getAppletAid() {
+        return appletAid.clone();
+    }
 }

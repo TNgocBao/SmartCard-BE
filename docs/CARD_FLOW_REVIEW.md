@@ -1,22 +1,10 @@
 # Kiểm thử luồng thẻ SmartCard
 
-Lần chạy 2026-12-04T14:58:29.838949700Z. Seed 20261203. Tổng 1096, thất bại 0.
+Lần chạy 2026-12-24T15:34:19.603848600Z. Seed 20261224. Tổng 1096, thất bại 0.
 
-Chạy CardClient và InMemorySimulatorTransport thật của agent. MOCK thực thi APDU trong RAM. Kết quả này xác minh mô hình phần mềm, chưa xác minh applet CAP trên chip hay Oracle Simulator.
+Chạy CardClient và InMemorySimulatorTransport (MOCK). Không chạy Oracle VM hoặc chip thật. Một ca có thể chứa nhiều assertion; số lượng không chứng minh bao phủ mọi trạng thái.
 
-## Dữ liệu và luồng
-
-Hồ sơ dùng UTF-8 gồm userCode, fullName, orgUnit và issuedAt, phân tách bằng dấu gạch đứng. Agent chuẩn hóa khoảng trắng đầu/cuối, thay ký tự phân tách trong từng trường và giới hạn tổng 240 byte. PUK xác minh qua INS 44 trước INS 52. Hồ sơ được mã hóa AES-128 CBC với IV mới và padding PKCS#7 trước khi lưu. INS 54 giải mã và trả hồ sơ rõ qua APDU. Public key và Card ID được đọc qua INS 20/21 và 10.
-
-Đăng nhập dùng challenge từ backend, VERIFY PIN qua INS 40 rồi ký SHA256withRSA qua INS 30. Backend xác minh bằng public key đã đăng ký và tiêu thụ challenge một lần. PIN không gửi lên backend. Reset trong MOCK cần PUK, xóa hồ sơ và đổi Card ID, RSA, AES, PIN. Sau reset phải đăng ký lại public key hoặc hoàn tất reprovision bằng proof-of-possession.
-
-## Phạm vi đã kiểm chứng trong phiên
-
-Backend có 381 kiểm tra H2, FE–BE có 23 kiểm tra hợp đồng, giao diện có 16 bài test và build Vite thành công. HTTP local đã chạy agent MOCK và backend H2 qua đăng ký thẻ, ghi/đọc hồ sơ, PIN sai, ký/xác minh, phát lại, phiên và lịch sử. Các nhóm này được chạy riêng, tổng ma trận dưới đây chỉ đếm test agent.
-
-## Những phần còn mở
-
-Applet đã build CAP nhưng máy thiếu chương trình thực thi Oracle Simulator. INS 50 reset có trong MOCK và chưa được applet triển khai. Đọc hồ sơ chưa yêu cầu PIN, APDU trả dữ liệu rõ. AES-CBC hiện chưa có MAC để xác thực ciphertext. PUK mặc định 99999999 chỉ dành cho lab. MOCK mất dữ liệu khi dừng tiến trình. Chưa kiểm chứng mất nguồn trên chip, độ bền bộ nhớ, NFC Reader, MySQL local hoặc bản phát hành Maven với JDK 25. Thử nghiệm dùng JDK 21 và các JAR cache hiện có.
+Luồng hiện tại: [SMART_CARD_FLOWS.md](SMART_CARD_FLOWS.md). Kết quả toast và các bộ bổ sung: [TOAST_FLOW_REVIEW.md](TOAST_FLOW_REVIEW.md).
 
 ## Ma trận trường hợp
 
@@ -1119,46 +1107,6 @@ Applet đã build CAP nhưng máy thiếu chương trình thực thi Oracle Simu
 | C1095 | TRANSPORT-FAULT | removed | structured CARD_NOT_AVAILABLE | PASS |
 | C1096 | PUK | five wrong PUKs | block provisioning; preserve profile | PASS |
 
-## Hợp đồng nạp và nhận dữ liệu
-
-| Thao tác | Agent HTTP | APDU | Đầu vào và đầu ra |
-|---|---|---|---|
-| Nhận diện | GET /card/identity | SELECT, 10, 20, 21 | Card ID 16 byte, modulus RSA 256 byte, exponent. Agent tạo publicKeySpki và fingerprint SHA-256 |
-| Nạp hồ sơ | POST /card/provision | 44 rồi 52 | adminPuk và 4 trường hồ sơ. Agent chuẩn hóa UTF-8, thẻ mã hóa AES rồi lưu |
-| Đọc hồ sơ | GET /card/profile | 54 | Thẻ giải mã AES và trả dữ liệu rõ. Agent tách 4 trường và trả JSON |
-| Ký xác thực | POST /card/sign | 40 rồi 30 | Base64 challenge 32–100 byte và PIN. Trả chữ ký RSA-2048 256 byte dạng Base64 |
-| Đổi PIN | POST /card/change-pin | 40 rồi 42 | PIN hiện tại và PIN mới 6–12 chữ số. PIN cũ hết hiệu lực |
-| Reset | POST /card/reset | 44 rồi 50 | MOCK đổi Card ID, RSA, AES, xóa hồ sơ và đặt PIN. Applet hiện chưa hỗ trợ 50 |
-
-## Luồng đăng ký và đăng nhập
-
-1. Quản trị viên xác minh người nhận, đọc Card ID và public key, đối chiếu fingerprint.
-2. Nạp hồ sơ qua agent. Hồ sơ trên thẻ dùng để hiển thị, quyền truy cập được backend quyết định.
-3. Gán thẻ cho tài khoản. Backend lưu Card ID, public key, transport, credential và trạng thái.
-4. Khi đăng nhập, backend tạo challenge ngẫu nhiên có hạn 60 giây và gắn với tài khoản, credential.
-5. Agent gửi PIN tới thẻ rồi yêu cầu thẻ ký đúng raw bytes của challenge đã giải Base64.
-6. Backend xác minh chữ ký, trạng thái tài khoản/thẻ, hạn credential và challenge. Challenge thành công được tiêu thụ một lần. Tài khoản có MFA tiếp tục bước MFA trước khi cấp phiên.
-7. Sau reset, dùng enrollment challenge và chữ ký proof-of-possession của khóa mới để reprovision. Nếu đồng bộ backend thất bại, dùng lại định danh mới và xin challenge mới. Tránh reset lại để thử đồng bộ.
-
-## Kết quả rà soát và sửa
-
-- Bổ sung AES cho phần lưu hồ sơ trong mock và applet. Ma trận kiểm tra ciphertext trong bộ nhớ mock, độ dài block và việc đổi IV khi nạp lại cùng hồ sơ.
-- Xóa mảng PIN/PUK cả khi validation thất bại trước khi giao tiếp thẻ. Xóa payload và bản sao APDU gửi sau thao tác.
-- Giải phóng khóa CardClient kể cả khi disconnect phát sinh ngoại lệ. Ma trận có 32 tác vụ đồng thời trong một trường hợp kiểm thử.
-- Kiểm tra phản hồi APDU rỗng, quá ngắn, sai độ dài Card ID/modulus/chữ ký, exponent rỗng, thiếu applet và mất thẻ. Các tình huống này dùng transport tiêm lỗi.
-- Giao diện từ chối khi transport agent không khớp loại đầu đọc đã chọn. Bộ test liên kết đã cập nhật bước đặt mật khẩu trước khi thiết lập TOTP.
-- Các dữ liệu nhị phân không hợp lệ được giữ ở môi trường mock. Bộ kiểm thử không gửi lệnh reset tới thẻ thật.
-
 ## Chạy lại
 
-Từ thư mục backend chạy lệnh PowerShell sau. Script biên dịch agent và test bằng JDK đang cài, chạy kiểm tra vòng đời, sau đó chạy hai seed và cập nhật file này.
-
-```powershell
-.\kma-card-agent\test.ps1
-```
-
-Mỗi lượt seed có 1.096 trường hợp. Hai seed tương ứng 2.192 lượt thực thi. Một số trường hợp chứa nhiều assertion. Số lượng này không đại diện cho mọi trạng thái phần cứng hoặc mọi khả năng tấn công.
-
-
-Các seed đã chạy thành công trong lượt này gồm 20261202, 20261203. Bảng chi tiết ghi lượt seed cuối cùng. Mỗi seed thay đổi dữ liệu nhị phân được sinh trong các nhóm APDU và RSA.
-
+Từ thư mục backend: `.\kma-card-agent\test.ps1 -Seeds 20261224`. Chỉ chọn một seed để chạy một lượt ma trận. Script còn chạy kiểm tra PIN/PUK, kho thẻ, ảnh và snapshot riêng; không cộng chúng vào số ca ma trận ở đầu file.

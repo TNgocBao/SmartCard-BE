@@ -11,19 +11,19 @@ import java.util.Base64;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * APDU Protocol Client cho giao thức KMA SmartCard RSA v1 / v1.1.
- * Đảm bảo:
- * - Luôn SELECT AID F04B4D4149445001 trước mỗi phiên thao tác.
- * - Không bao giờ tự retry lệnh VERIFY PIN hoặc VERIFY PUK.
- * - Xóa trắng mảng byte PIN/PUK ngay trong khối finally.
- * - Ký trên đúng raw bytes sau khi decode Base64 (32..100 byte), không ký chuỗi Base64.
+ * APDU client cho KMA SmartCard v2: khóa PIN/PUK, hồ sơ và RSA
+ * challenge–response. Đảm bảo: - Luôn SELECT AID F04B4D4149445001 trước mỗi
+ * phiên thao tác. - Không bao giờ tự retry lệnh VERIFY PIN hoặc VERIFY PUK. -
+ * Xóa trắng mảng byte PIN/PUK ngay trong khối finally. - Ký trên đúng raw bytes
+ * sau khi decode Base64 (32..100 byte), không ký chuỗi Base64.
  */
 public final class CardClient {
 
-    /** AID mặc định của KMA Identity Applet. Có thể ghi đè qua cấu hình `card.appletAid`. */
-    public static final byte[] APPLET_AID = new byte[] {
-            (byte) 0xF0, 0x4B, 0x4D, 0x41, 0x49, 0x44, 0x50, 0x01
-    };
+    /**
+     * AID mặc định của KMA Identity Applet. Có thể ghi đè qua cấu hình
+     * `card.appletAid`.
+     */
+    public static final byte[] APPLET_AID = new byte[] { (byte) 0xF0, 0x4B, 0x4D, 0x41, 0x49, 0x44, 0x50, 0x01 };
 
     private static final byte CLA_KMA = (byte) 0x80;
     private static final byte INS_GET_CARD_ID = 0x10;
@@ -44,22 +44,12 @@ public final class CardClient {
     private final byte[] appletAid;
     private final ReentrantLock lock = new ReentrantLock();
 
-    public record CardIdentity(
-            String cardIdentifier,
-            String publicKeySpki,
-            String fingerprintSha256,
-            String transport
-    ) {}
+    public record CardIdentity(String cardIdentifier, String publicKeySpki, String fingerprintSha256,
+            String transport) {
+    }
 
-    public record UserProfile(
-            boolean provisioned,
-            String userCode,
-            String fullName,
-            String orgUnit,
-            String issuedAt,
-            String photoBase64
-    ) {
-        public UserProfile(boolean provisioned,String userCode,String fullName,String orgUnit,String issuedAt){this(provisioned,userCode,fullName,orgUnit,issuedAt,null);}
+    public record UserProfile(boolean provisioned, String userCode, String fullName, String orgUnit, String issuedAt,
+            String photoBase64) {
     }
 
     public CardClient(CardTransport transport) {
@@ -70,8 +60,6 @@ public final class CardClient {
         this.transport = transport;
         this.appletAid = appletAid == null ? APPLET_AID.clone() : appletAid.clone();
     }
-
-    void deleteMockState() throws java.io.IOException {if(transport instanceof InMemorySimulatorTransport mock)mock.deleteState();}
 
     public String transportType() {
         return transport.transportType();
@@ -96,7 +84,7 @@ public final class CardClient {
             return readIdentityConnected();
         } finally {
             try {
-                transport.disconnect();
+                closeSession();
             } finally {
                 lock.unlock();
             }
@@ -116,22 +104,23 @@ public final class CardClient {
 
             sendAndExpectOk(buildApduWithData(CLA_KMA, INS_VERIFY_PIN, pinBytes, null), "VERIFY_PIN");
 
-            byte[] signatureBytes = sendAndExpectOk(
-                    buildApduWithData(CLA_KMA, INS_SIGN, payload, (byte) 0x00), "SIGN_CHALLENGE");
+            byte[] signatureBytes = sendAndExpectOk(buildApduWithData(CLA_KMA, INS_SIGN, payload, (byte) 0x00),
+                    "SIGN_CHALLENGE");
             if (signatureBytes.length != 256) {
-                throw new CardOperationException(
-                        "INVALID_SIGNATURE_LENGTH", 502,
+                throw new CardOperationException("INVALID_SIGNATURE_LENGTH", 502,
                         "Chữ ký RSA-2048 phải đúng 256 byte, nhận được: " + signatureBytes.length);
             }
             return Base64.getEncoder().encodeToString(signatureBytes);
         } finally {
-            if (pinBytes != null) Arrays.fill(pinBytes, (byte) 0);
-            if (payload != null) Arrays.fill(payload, (byte) 0);
+            if (pinBytes != null)
+                Arrays.fill(pinBytes, (byte) 0);
+            if (payload != null)
+                Arrays.fill(payload, (byte) 0);
             if (pinChars != null) {
                 Arrays.fill(pinChars, '\0');
             }
             try {
-                transport.disconnect();
+                closeSession();
             } finally {
                 lock.unlock();
             }
@@ -152,12 +141,16 @@ public final class CardClient {
             sendAndExpectOk(buildApduWithData(CLA_KMA, INS_VERIFY_PIN, currentPin, null), "VERIFY_PIN");
             sendAndExpectOk(buildApduWithData(CLA_KMA, INS_CHANGE_PIN, newPin, null), "CHANGE_PIN");
         } finally {
-            if (currentPin != null) Arrays.fill(currentPin, (byte) 0);
-            if (newPin != null) Arrays.fill(newPin, (byte) 0);
-            if (currentPinChars != null) Arrays.fill(currentPinChars, '\0');
-            if (newPinChars != null) Arrays.fill(newPinChars, '\0');
+            if (currentPin != null)
+                Arrays.fill(currentPin, (byte) 0);
+            if (newPin != null)
+                Arrays.fill(newPin, (byte) 0);
+            if (currentPinChars != null)
+                Arrays.fill(currentPinChars, '\0');
+            if (newPinChars != null)
+                Arrays.fill(newPinChars, '\0');
             try {
-                transport.disconnect();
+                closeSession();
             } finally {
                 lock.unlock();
             }
@@ -165,32 +158,68 @@ public final class CardClient {
     }
 
     /**
-     * Reset thẻ, xóa profile cũ, sinh Card ID + cặp khóa RSA-2048 mới và đặt PIN khởi tạo.
-     * Yêu cầu Admin PUK hợp lệ (INS 44) trước khi gọi INS 50.
+     * Reset thẻ, xóa profile cũ, sinh Card ID + cặp khóa RSA-2048 mới và đặt PIN
+     * khởi tạo. Yêu cầu Admin PUK hợp lệ (INS 44) trước khi gọi INS 50.
      */
     public CardIdentity resetCard(char[] adminPukChars, char[] initialPinChars) throws CardOperationException {
+        return resetCard(adminPukChars, initialPinChars, adminPukChars == null ? null : adminPukChars.clone());
+    }
+
+    public CardIdentity resetCard(char[] adminPukChars, char[] initialPinChars, char[] newPukChars)
+            throws CardOperationException {
+        return resetCard(adminPukChars, initialPinChars, newPukChars, () -> {
+        });
+    }
+
+    @FunctionalInterface
+    interface BeforeReset {
+        void run() throws CardOperationException;
+    }
+
+    CardIdentity resetCard(char[] adminPukChars, char[] initialPinChars, char[] newPukChars, BeforeReset beforeReset)
+            throws CardOperationException {
         byte[] pukBytes = null;
         byte[] initialPin = null;
+        byte[] newPuk = null;
+        byte[] resetPayload = null;
 
         lock.lock();
         try {
             pukBytes = validateAndEncodePuk(adminPukChars);
             initialPin = validateAndEncodePin(initialPinChars, "PIN khởi tạo");
+            newPuk = validateAndEncodePuk(newPukChars);
             transport.connect();
             selectApplet();
 
             sendAndExpectOk(buildApduWithData(CLA_KMA, INS_VERIFY_ADMIN_PUK, pukBytes, null), "VERIFY_ADMIN_PUK");
-            sendAndExpectOk(buildApduWithData(CLA_KMA, INS_RESET_CARD, initialPin, null), "RESET_CARD");
+            requireSecureApplet();
+            resetPayload = new byte[initialPin.length + newPuk.length + 2];
+            resetPayload[0] = (byte) initialPin.length;
+            System.arraycopy(initialPin, 0, resetPayload, 1, initialPin.length);
+            resetPayload[initialPin.length + 1] = (byte) newPuk.length;
+            System.arraycopy(newPuk, 0, resetPayload, initialPin.length + 2, newPuk.length);
+            beforeReset.run();
+            sendAndExpectOk(buildApduWithData(CLA_KMA, INS_RESET_CARD, resetPayload, null), "RESET_CARD");
 
             // Đọc ngay Card ID + Public Key mới sau khi Re-key để trả về Web UI/Backend
             return readIdentityConnected();
         } finally {
-            if (pukBytes != null) Arrays.fill(pukBytes, (byte) 0);
-            if (initialPin != null) Arrays.fill(initialPin, (byte) 0);
-            if (adminPukChars != null) Arrays.fill(adminPukChars, '\0');
-            if (initialPinChars != null) Arrays.fill(initialPinChars, '\0');
+            if (pukBytes != null)
+                Arrays.fill(pukBytes, (byte) 0);
+            if (initialPin != null)
+                Arrays.fill(initialPin, (byte) 0);
+            if (newPuk != null)
+                Arrays.fill(newPuk, (byte) 0);
+            if (resetPayload != null)
+                Arrays.fill(resetPayload, (byte) 0);
+            if (newPukChars != null)
+                Arrays.fill(newPukChars, '\0');
+            if (adminPukChars != null)
+                Arrays.fill(adminPukChars, '\0');
+            if (initialPinChars != null)
+                Arrays.fill(initialPinChars, '\0');
             try {
-                transport.disconnect();
+                closeSession();
             } finally {
                 lock.unlock();
             }
@@ -198,57 +227,63 @@ public final class CardClient {
     }
 
     /**
-     * Nạp metadata định danh cơ bản của user xuống thẻ (định dạng UTF-8: userCode|fullName|orgUnit|issuedAt).
-     * Yêu cầu Admin PUK hợp lệ (INS 44) trước khi gọi INS 52, sau đó đọc ngược lại (INS 54) để xác nhận.
+     * Nạp metadata định danh cơ bản của user xuống thẻ (định dạng UTF-8:
+     * userCode|fullName|orgUnit|issuedAt). Yêu cầu Admin PUK hợp lệ (INS 44) trước
+     * khi gọi INS 52, sau đó đọc ngược lại (INS 54) để xác nhận.
      */
-    public UserProfile provisionProfile(char[] adminPukChars,
-                                        String userCode,
-                                        String fullName,
-                                        String orgUnit,
-                                        String issuedAt) throws CardOperationException {
-        return provisionProfile(adminPukChars,userCode,fullName,orgUnit,issuedAt,null,null);
+    public UserProfile provisionProfile(char[] adminPukChars, String userCode, String fullName, String orgUnit,
+            String issuedAt) throws CardOperationException {
+        return provisionProfile(adminPukChars, userCode, fullName, orgUnit, issuedAt, null, null);
     }
 
-    public UserProfile provisionProfile(char[] adminPukChars,String userCode,String fullName,String orgUnit,String issuedAt,String photoBase64,java.util.function.IntConsumer progress) throws CardOperationException {
-        byte[] photo=null;
+    public UserProfile provisionProfile(char[] adminPukChars, String userCode, String fullName, String orgUnit,
+            String issuedAt, String photoBase64, java.util.function.IntConsumer progress)
+            throws CardOperationException {
+        byte[] photo = null;
         byte[] pukBytes = null;
         byte[] profileBytes = null;
 
         lock.lock();
         try {
-            photo=PortraitData.jpeg(photoBase64);
+            photo = PortraitData.jpeg(photoBase64);
             pukBytes = validateAndEncodePuk(adminPukChars);
             profileBytes = encodeProfilePayload(userCode, fullName, orgUnit, issuedAt);
             transport.connect();
             selectApplet();
 
-            byte[] info=portraitInfo();
-            if(photo!=null&&(info==null||PortraitData.u16(info,3)<8192))throw new CardOperationException(info==null?"APPLET_UPDATE_REQUIRED":"CARD_MEMORY_INSUFFICIENT",409,"Cần cập nhật applet hoặc kiểm tra bộ nhớ thẻ.");
-            if(info!=null&&PortraitData.u16(info,3)>=8192) {
-                if(photo==null&&PortraitData.u16(info,1)>0)photo=PortraitData.photo(readBundle(info));
-                byte[] bundle=PortraitData.bundle(profileBytes,photo);
-                sendAndExpectOk(buildApduWithData(CLA_KMA, INS_VERIFY_ADMIN_PUK, pukBytes, null), "VERIFY_ADMIN_PUK");
-                writeBundle(bundle,progress);
+            requireSecureApplet();
+            sendAndExpectOk(buildApduWithData(CLA_KMA, INS_VERIFY_ADMIN_PUK, pukBytes, null), "VERIFY_ADMIN_PUK");
+            byte[] info = portraitInfo();
+            if (photo != null && (info == null || PortraitData.u16(info, 3) < 8192))
+                throw new CardOperationException(info == null ? "APPLET_UPDATE_REQUIRED" : "CARD_MEMORY_INSUFFICIENT",
+                        409, "Cần cập nhật applet hoặc kiểm tra bộ nhớ thẻ.");
+            if (info != null && PortraitData.u16(info, 3) >= 8192) {
+                if (photo == null && PortraitData.u16(info, 1) > 0)
+                    photo = PortraitData.photo(readBundle(info));
+                byte[] bundle = PortraitData.bundle(profileBytes, photo);
+                writeBundle(bundle, progress);
             } else {
-                sendAndExpectOk(buildApduWithData(CLA_KMA, INS_VERIFY_ADMIN_PUK, pukBytes, null), "VERIFY_ADMIN_PUK");
                 sendAndExpectOk(buildApduWithData(CLA_KMA, INS_WRITE_PROFILE, profileBytes, null), "WRITE_PROFILE");
-                if(progress!=null)progress.accept(100);
+                if (progress != null)
+                    progress.accept(100);
             }
             UserProfile readBack = readProfileConnected();
-            String actual = readBack.userCode() + "|" + readBack.fullName() + "|"
-                    + readBack.orgUnit() + "|" + readBack.issuedAt();
-            if (!readBack.provisioned()
-                    || !Arrays.equals(profileBytes, actual.getBytes(StandardCharsets.UTF_8))) {
+            String actual = readBack.userCode() + "|" + readBack.fullName() + "|" + readBack.orgUnit() + "|"
+                    + readBack.issuedAt();
+            if (!readBack.provisioned() || !Arrays.equals(profileBytes, actual.getBytes(StandardCharsets.UTF_8))) {
                 throw new CardOperationException("CARD_DATA_VERIFY_FAILED", 502,
                         "Hồ sơ đọc lại từ thẻ không khớp dữ liệu vừa nạp.");
             }
             return readBack;
         } finally {
-            if (profileBytes != null) Arrays.fill(profileBytes, (byte) 0);
-            if (pukBytes != null) Arrays.fill(pukBytes, (byte) 0);
-            if (adminPukChars != null) Arrays.fill(adminPukChars, '\0');
+            if (profileBytes != null)
+                Arrays.fill(profileBytes, (byte) 0);
+            if (pukBytes != null)
+                Arrays.fill(pukBytes, (byte) 0);
+            if (adminPukChars != null)
+                Arrays.fill(adminPukChars, '\0');
             try {
-                transport.disconnect();
+                closeSession();
             } finally {
                 lock.unlock();
             }
@@ -256,42 +291,158 @@ public final class CardClient {
     }
 
     /**
-     * Đọc metadata cơ bản của user đang lưu trên thẻ (chỉ dùng để hiển thị/đối chiếu, không dùng để phân quyền).
+     * Đọc metadata cơ bản của user đang lưu trên thẻ (chỉ dùng để hiển thị/đối
+     * chiếu, không dùng để phân quyền).
      */
-    public UserProfile readProfile() throws CardOperationException {
+    public UserProfile readProfile(char[] pinChars) throws CardOperationException {
+        byte[] pinBytes = null;
         lock.lock();
         try {
             transport.connect();
             selectApplet();
+            requireSecureApplet();
+            pinBytes = validateAndEncodePin(pinChars, "PIN");
+            sendAndExpectOk(buildApduWithData(CLA_KMA, INS_VERIFY_PIN, pinBytes, null), "VERIFY_PIN");
             return readProfileConnected();
         } finally {
+            if (pinBytes != null)
+                Arrays.fill(pinBytes, (byte) 0);
+            if (pinChars != null)
+                Arrays.fill(pinChars, '\0');
             try {
-                transport.disconnect();
+                closeSession();
             } finally {
                 lock.unlock();
             }
         }
     }
 
+    public void recoverPin(char[] pukChars, char[] newPinChars) throws CardOperationException {
+        byte[] newPin = null;
+        try {
+            newPin = validateAndEncodePin(newPinChars, "PIN mới");
+            adminUpdate(pukChars, (byte) 0x46, newPin, "RECOVER_PIN");
+        } finally {
+            if (newPin != null)
+                Arrays.fill(newPin, (byte) 0);
+            if (newPinChars != null)
+                Arrays.fill(newPinChars, '\0');
+            if (pukChars != null)
+                Arrays.fill(pukChars, '\0');
+        }
+    }
+
+    public void changePuk(char[] oldPukChars, char[] newPukChars) throws CardOperationException {
+        byte[] newPuk = null;
+        try {
+            newPuk = validateAndEncodePuk(newPukChars);
+            adminUpdate(oldPukChars, (byte) 0x48, newPuk, "CHANGE_PUK");
+        } finally {
+            if (newPuk != null)
+                Arrays.fill(newPuk, (byte) 0);
+            if (newPukChars != null)
+                Arrays.fill(newPukChars, '\0');
+            if (oldPukChars != null)
+                Arrays.fill(oldPukChars, '\0');
+        }
+    }
+
+    /** Validate reset inputs and PUK before the UI retires the old backend link. */
+    public void validateReset(char[] pukChars, char[] pinChars, char[] newPukChars) throws CardOperationException {
+        byte[] pin = null;
+        byte[] newPuk = null;
+        try {
+            pin = validateAndEncodePin(pinChars, "PIN khởi tạo");
+            newPuk = validateAndEncodePuk(newPukChars);
+            adminUpdate(pukChars, (byte) 0, null, "VERIFY_ADMIN_PUK");
+        } finally {
+            if (pin != null)
+                Arrays.fill(pin, (byte) 0);
+            if (newPuk != null)
+                Arrays.fill(newPuk, (byte) 0);
+            if (pinChars != null)
+                Arrays.fill(pinChars, '\0');
+            if (newPukChars != null)
+                Arrays.fill(newPukChars, '\0');
+            if (pukChars != null)
+                Arrays.fill(pukChars, '\0');
+        }
+    }
+
+    private void adminUpdate(char[] pukChars, byte instruction, byte[] payload, String operation)
+            throws CardOperationException {
+        byte[] puk = null;
+        lock.lock();
+        try {
+            puk = validateAndEncodePuk(pukChars);
+            transport.connect();
+            selectApplet();
+            requireSecureApplet();
+            sendAndExpectOk(buildApduWithData(CLA_KMA, INS_VERIFY_ADMIN_PUK, puk, null), "VERIFY_ADMIN_PUK");
+            if (instruction != 0)
+                sendAndExpectOk(buildApduWithData(CLA_KMA, instruction, payload, null), operation);
+        } finally {
+            if (puk != null)
+                Arrays.fill(puk, (byte) 0);
+            if (pukChars != null)
+                Arrays.fill(pukChars, '\0');
+            try {
+                closeSession();
+            } finally {
+                lock.unlock();
+            }
+        }
+    }
+
+    public boolean supportsSecureApplet() throws CardOperationException {
+        lock.lock();
+        try {
+            transport.connect();
+            selectApplet();
+            try {
+                requireSecureApplet();
+                return true;
+            } catch (CardOperationException e) {
+                if ("APPLET_UPDATE_REQUIRED".equals(e.getErrorCode()))
+                    return false;
+                throw e;
+            }
+        } finally {
+            try {
+                closeSession();
+            } finally {
+                lock.unlock();
+            }
+        }
+    }
+
+    private void requireSecureApplet() throws CardOperationException {
+        try {
+            byte[] version = sendAndExpectOk(new byte[] { CLA_KMA, 0x56, 0, 0, 1 }, "KEY_VAULT_INFO");
+            if (version.length == 1 && version[0] == 2)
+                return;
+        } catch (CardOperationException e) {
+            if (!"INS_NOT_SUPPORTED".equals(e.getErrorCode()))
+                throw e;
+        }
+        throw new CardOperationException("APPLET_UPDATE_REQUIRED", 409,
+                "Cần cập nhật applet hỗ trợ khóa AES theo PIN/PUK.");
+    }
+
     private CardIdentity readIdentityConnected() throws CardOperationException {
-        byte[] cardIdBytes = sendAndExpectOk(
-                new byte[] { CLA_KMA, INS_GET_CARD_ID, 0x00, 0x00, 0x10 }, "GET_CARD_ID");
+        byte[] cardIdBytes = sendAndExpectOk(new byte[] { CLA_KMA, INS_GET_CARD_ID, 0x00, 0x00, 0x10 }, "GET_CARD_ID");
         if (cardIdBytes.length != 16) {
-            throw new CardOperationException(
-                    "INVALID_CARD_ID", 502,
+            throw new CardOperationException("INVALID_CARD_ID", 502,
                     "Card ID trả về phải đúng 16 byte, nhận được: " + cardIdBytes.length);
         }
 
-        byte[] modulus = sendAndExpectOk(
-                new byte[] { CLA_KMA, INS_GET_MODULUS, 0x00, 0x00, 0x00 }, "GET_MODULUS");
+        byte[] modulus = sendAndExpectOk(new byte[] { CLA_KMA, INS_GET_MODULUS, 0x00, 0x00, 0x00 }, "GET_MODULUS");
         if (modulus.length != 256) {
-            throw new CardOperationException(
-                    "INVALID_MODULUS_LENGTH", 502,
+            throw new CardOperationException("INVALID_MODULUS_LENGTH", 502,
                     "Contract v1 yêu cầu RSA-2048 modulus đúng 256 byte, nhận được: " + modulus.length);
         }
 
-        byte[] exponent = sendAndExpectOk(
-                new byte[] { CLA_KMA, INS_GET_EXPONENT, 0x00, 0x00, 0x08 }, "GET_EXPONENT");
+        byte[] exponent = sendAndExpectOk(new byte[] { CLA_KMA, INS_GET_EXPONENT, 0x00, 0x00, 0x08 }, "GET_EXPONENT");
         if (exponent.length == 0) {
             throw new CardOperationException("INVALID_EXPONENT", 502, "RSA exponent rỗng.");
         }
@@ -300,59 +451,93 @@ public final class CardClient {
         String spkiBase64 = Base64.getEncoder().encodeToString(spkiDer);
         String fingerprint = sha256Hex(spkiDer);
 
-        return new CardIdentity(
-                toUpperHex(cardIdBytes),
-                spkiBase64,
-                fingerprint,
-                transport.transportType()
-        );
+        return new CardIdentity(toUpperHex(cardIdBytes), spkiBase64, fingerprint, transport.transportType());
     }
 
     private UserProfile readProfileConnected() throws CardOperationException {
-        byte[] info=portraitInfo(),photo=null,data;
-        if(info!=null&&PortraitData.u16(info,1)>0){
-            byte[] bundle=readBundle(info);photo=PortraitData.photo(bundle);
-            data=Arrays.copyOfRange(bundle,2,2+PortraitData.u16(bundle,0));
-        } else data=sendAndExpectOk(new byte[]{CLA_KMA,INS_READ_PROFILE,0,0,0},"READ_PROFILE");
-        if(data.length==0)return new UserProfile(false,"","","","",null);
-        String[] parts=new String(data,StandardCharsets.UTF_8).split("\\|",-1);
-        return new UserProfile(true,parts.length>0?parts[0]:"",parts.length>1?parts[1]:"",parts.length>2?parts[2]:"",parts.length>3?parts[3]:"",photo==null||photo.length==0?null:Base64.getEncoder().encodeToString(photo));
+        byte[] info = portraitInfo(), photo = null, data;
+        if (info != null && PortraitData.u16(info, 1) > 0) {
+            byte[] bundle = readBundle(info);
+            photo = PortraitData.photo(bundle);
+            data = Arrays.copyOfRange(bundle, 2, 2 + PortraitData.u16(bundle, 0));
+        } else
+            data = sendAndExpectOk(new byte[] { CLA_KMA, INS_READ_PROFILE, 0, 0, 0 }, "READ_PROFILE");
+        if (data.length == 0)
+            return new UserProfile(false, "", "", "", "", null);
+        String[] parts = new String(data, StandardCharsets.UTF_8).split("\\|", -1);
+        return new UserProfile(true, parts.length > 0 ? parts[0] : "", parts.length > 1 ? parts[1] : "",
+                parts.length > 2 ? parts[2] : "", parts.length > 3 ? parts[3] : "",
+                photo == null || photo.length == 0 ? null : Base64.getEncoder().encodeToString(photo));
     }
+
     private byte[] portraitInfo() throws CardOperationException {
         try {
-            byte[] info=sendAndExpectOk(new byte[]{CLA_KMA,0x60,0,0,5},"PORTRAIT_INFO");
-            if(info.length!=5||info[0]!=1||PortraitData.u16(info,1)>PortraitData.MAX_BUNDLE)throw PortraitData.error("PHOTO_PAYLOAD_INVALID");
+            byte[] info = sendAndExpectOk(new byte[] { CLA_KMA, 0x60, 0, 0, 5 }, "PORTRAIT_INFO");
+            if (info.length != 5 || info[0] != 1 || PortraitData.u16(info, 1) > PortraitData.MAX_BUNDLE)
+                throw PortraitData.error("PHOTO_PAYLOAD_INVALID");
             return info;
-        }catch(CardOperationException e){if("INS_NOT_SUPPORTED".equals(e.getErrorCode()))return null;throw e;}
+        } catch (CardOperationException e) {
+            if ("INS_NOT_SUPPORTED".equals(e.getErrorCode()))
+                return null;
+            throw e;
+        }
     }
+
     private byte[] readBundle(byte[] info) throws CardOperationException {
-        int length=PortraitData.u16(info,1);byte[] bundle=new byte[length];
-        for(int offset=0;offset<length;offset+=PortraitData.CHUNK){
-            int size=Math.min(PortraitData.CHUNK,length-offset);byte[] request=new byte[4];
-            PortraitData.put(request,0,offset);PortraitData.put(request,2,size);
-            byte[] chunk=sendAndExpectOk(buildApduWithData(CLA_KMA,(byte)0x68,request,(byte)size),"PORTRAIT_READ");
-            if(chunk.length!=size)throw PortraitData.error("PHOTO_TRANSFER_INTERRUPTED");
-            System.arraycopy(chunk,0,bundle,offset,size);
+        int length = PortraitData.u16(info, 1);
+        byte[] bundle = new byte[length];
+        for (int offset = 0; offset < length; offset += PortraitData.CHUNK) {
+            int size = Math.min(PortraitData.CHUNK, length - offset);
+            byte[] request = new byte[4];
+            PortraitData.put(request, 0, offset);
+            PortraitData.put(request, 2, size);
+            byte[] chunk = sendAndExpectOk(buildApduWithData(CLA_KMA, (byte) 0x68, request, (byte) size),
+                    "PORTRAIT_READ");
+            if (chunk.length != size)
+                throw PortraitData.error("PHOTO_TRANSFER_INTERRUPTED");
+            System.arraycopy(chunk, 0, bundle, offset, size);
         }
         return bundle;
     }
-    private void writeBundle(byte[] bundle,java.util.function.IntConsumer progress) throws CardOperationException {
-        byte[] begin=new byte[34];PortraitData.put(begin,0,bundle.length);
-        try { System.arraycopy(MessageDigest.getInstance("SHA-256").digest(bundle),0,begin,2,32); }
-        catch(java.security.NoSuchAlgorithmException e){throw new IllegalStateException(e);}
-        sendAndExpectOk(buildApduWithData(CLA_KMA,(byte)0x62,begin,null),"PORTRAIT_BEGIN");
-        if(progress!=null)progress.accept(0);
-        for(int offset=0;offset<bundle.length;offset+=PortraitData.CHUNK){
-            int size=Math.min(PortraitData.CHUNK,bundle.length-offset);byte[] chunk=new byte[size+2];
-            PortraitData.put(chunk,0,offset);System.arraycopy(bundle,offset,chunk,2,size);
-            sendAndExpectOk(buildApduWithData(CLA_KMA,(byte)0x64,chunk,null),"PORTRAIT_WRITE");
-            if(progress!=null)progress.accept((offset+size)*95/bundle.length);
+
+    private void writeBundle(byte[] bundle, java.util.function.IntConsumer progress) throws CardOperationException {
+        byte[] begin = new byte[34];
+        PortraitData.put(begin, 0, bundle.length);
+        try {
+            System.arraycopy(MessageDigest.getInstance("SHA-256").digest(bundle), 0, begin, 2, 32);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
         }
-        sendAndExpectOk(new byte[]{CLA_KMA,0x66,0,0},"PORTRAIT_COMMIT");
-        if(!Arrays.equals(bundle,readBundle(portraitInfo())))
-            throw new CardOperationException("CARD_DATA_VERIFY_FAILED",502,
+        sendAndExpectOk(buildApduWithData(CLA_KMA, (byte) 0x62, begin, null), "PORTRAIT_BEGIN");
+        if (progress != null)
+            progress.accept(0);
+        for (int offset = 0; offset < bundle.length; offset += PortraitData.CHUNK) {
+            int size = Math.min(PortraitData.CHUNK, bundle.length - offset);
+            byte[] chunk = new byte[size + 2];
+            PortraitData.put(chunk, 0, offset);
+            System.arraycopy(bundle, offset, chunk, 2, size);
+            sendAndExpectOk(buildApduWithData(CLA_KMA, (byte) 0x64, chunk, null), "PORTRAIT_WRITE");
+            if (progress != null)
+                progress.accept((offset + size) * 95 / bundle.length);
+        }
+        sendAndExpectOk(new byte[] { CLA_KMA, 0x66, 0, 0 }, "PORTRAIT_COMMIT");
+        if (!Arrays.equals(bundle, readBundle(portraitInfo())))
+            throw new CardOperationException("CARD_DATA_VERIFY_FAILED", 502,
                     "Dữ liệu đọc lại từ thẻ không khớp dữ liệu vừa nạp.");
-        if(progress!=null)progress.accept(100);
+        if (progress != null)
+            progress.accept(100);
+    }
+
+    private void closeSession() {
+        try {
+            // Explicitly clear authorization even when a physical reader keeps the card
+            // powered.
+            transport.transmit(new byte[] { CLA_KMA, 0x58, 0, 0 });
+        } catch (CardOperationException | RuntimeException ignored) {
+            // A removed card cannot receive CLOSE; disconnect must still happen.
+        } finally {
+            transport.disconnect();
+        }
     }
 
     private void selectApplet() throws CardOperationException {
@@ -411,9 +596,9 @@ public final class CardClient {
             throw new CardOperationException("INVALID_PAYLOAD_BASE64", 400, "Payload không đúng định dạng Base64.");
         }
         if (decoded.length < 32 || decoded.length > 100) {
-            throw new CardOperationException(
-                    "INVALID_PAYLOAD_LENGTH", 400,
-                    "Payload sau khi decode Base64 phải dài từ 32 đến 100 byte (nhận được " + decoded.length + " byte).");
+            throw new CardOperationException("INVALID_PAYLOAD_LENGTH", 400,
+                    "Payload sau khi decode Base64 phải dài từ 32 đến 100 byte (nhận được " + decoded.length
+                            + " byte).");
         }
         return decoded;
     }
@@ -458,16 +643,13 @@ public final class CardClient {
         if (fullName == null || fullName.isBlank()) {
             throw new CardOperationException("INVALID_PROFILE", 400, "Thiếu trường bắt buộc fullName.");
         }
-        String sanitized = sanitizeField(userCode) + "|"
-                + sanitizeField(fullName) + "|"
-                + sanitizeField(orgUnit == null ? "" : orgUnit) + "|"
-                + sanitizeField(issuedAt == null ? "" : issuedAt);
+        String sanitized = sanitizeField(userCode) + "|" + sanitizeField(fullName) + "|"
+                + sanitizeField(orgUnit == null ? "" : orgUnit) + "|" + sanitizeField(issuedAt == null ? "" : issuedAt);
 
         byte[] encoded = sanitized.getBytes(StandardCharsets.UTF_8);
         if (encoded.length > MAX_PROFILE_BYTES) {
-            throw new CardOperationException(
-                    "PROFILE_TOO_LARGE", 400,
-                    "Dữ liệu profile vượt quá giới hạn " + MAX_PROFILE_BYTES + " byte UTF-8 (hiện tại: " + encoded.length + " byte).");
+            throw new CardOperationException("PROFILE_TOO_LARGE", 400, "Dữ liệu profile vượt quá giới hạn "
+                    + MAX_PROFILE_BYTES + " byte UTF-8 (hiện tại: " + encoded.length + " byte).");
         }
         return encoded;
     }

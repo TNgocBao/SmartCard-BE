@@ -1,4 +1,4 @@
-param([long[]]$Seeds = @(20261202, 20261203))
+﻿param([long[]]$Seeds = @(20261202, 20261203))
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $output = Join-Path $root 'target\checks'
@@ -16,6 +16,10 @@ $sources = Get-ChildItem "$root\src\main\java", "$root\src\test\java" -Recurse -
     ForEach-Object { $_.FullName }
 & $javac --release 21 -encoding UTF-8 -d $output @sources
 if ($LASTEXITCODE -ne 0) { throw 'Card agent test compilation failed.' }
+& $java -cp $output vn.kma.agent.KeyRecoveryChecks
+if ($LASTEXITCODE -ne 0) { throw 'PIN/PUK key envelope checks failed.' }
+& $java -cp $output vn.kma.agent.OracleInventoryChecks
+if ($LASTEXITCODE -ne 0) { throw 'Oracle inventory coordinator checks failed.' }
 & $java -cp $output vn.kma.agent.CardFlowChecks
 if ($LASTEXITCODE -ne 0) { throw 'Card lifecycle regression failed.' }
 & $java -cp $output vn.kma.agent.InventoryChecks

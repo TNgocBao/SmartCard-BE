@@ -1,449 +1,164 @@
-# Luồng thẻ SmartCard: mã nguồn, thuật toán và vận hành
+# SmartCard — bản đồ luồng hiện tại
 
-> Cập nhật 04/12/2026: luồng ảnh chân dung, APDU theo khối, bộ nhớ và kiểm chứng nằm tại [PORTRAIT_ON_CARD.md](PORTRAIT_ON_CARD.md). Agent hiện kiểm tra quyền thẻ với BE; MOCK có snapshot persistent. Các mục bên dưới được bổ sung theo thay đổi này.
+Đối chiếu source ngày 24/12/2026 tại `D:\ATBM-SYSTEM\backend`. Các đường dẫn dưới đây tính từ thư mục backend. Đây là luồng code, không xác nhận bản Docker hoặc CAP đang chạy đã được cập nhật.
 
-Đối chiếu mã nguồn ngày **03/12/2026** trong `D:\ATBM-SYSTEM\backend`.
-
-Tài liệu mô tả hành vi đang có trong code. Việc source hỗ trợ một chức năng không đồng nghĩa container đang chạy hoặc applet đã cài trên Oracle đã được cập nhật. Sau khi sửa BE/FE cần build lại; sau khi sửa applet cần build CAP và cài đúng phiên bản.
-
-## 1. Bản đồ hệ thống
+## 1. Thành phần và giao tiếp
 
 ```mermaid
 flowchart TD
-    UI["Web: main.jsx"] --> HTTP["HTTP client: localCardAgent.js"]
-    HTTP --> Bridge["Agent: LocalBridgeServer.java"]
-    Bridge --> Client["Lệnh APDU: CardClient.java"]
-    Client --> Mock["MOCK: InMemorySimulatorTransport.java"]
-    Client --> Oracle["Oracle: SimulatorTransport.java"]
-    Client --> Physical["Đầu đọc thật: PcscTransport.java"]
-    Oracle --> Applet["Java Card: IdentityApplet.java"]
-    Physical --> Applet
-    UI --> BE["BE: đăng ký, xác minh và thu hồi"]
-    BE --> DB["MySQL: tài khoản và lịch sử"]
+    FE["FE: trình duyệt"] --> BE["BE: quyền, challenge, phiên"]
+    FE --> Agent["Local Agent: HTTP 18787"]
+    Agent --> BE
+    Agent --> Oracle["Oracle: TCP 9025"]
+    Oracle --> Card["Applet: APDU, khóa, hồ sơ"]
+    BE --> DB["MySQL: liên kết và lịch sử"]
 ```
 
-| Thành phần | Chạy ở đâu | Trách nhiệm |
-|---|---|---|
-| FE | Trình duyệt, web được phục vụ qua cổng `8787` | Nhận thao tác, gọi agent và BE, hiển thị kết quả. |
-| Local Card Agent | Windows, `127.0.0.1:18787` | Nhận HTTP, kiểm tra đầu vào, tạo APDU và giao tiếp thẻ. |
-| MOCK | Trong tiến trình Java của agent | Mô phỏng applet và bộ nhớ thẻ, thực hiện AES/RSA bằng Java. |
-| Oracle Simulator | Tiến trình riêng, cấu hình mặc định `127.0.0.1:9025` | Chạy applet Java Card đã cài; agent nối qua Oracle Socket Provider. |
-| Thẻ thật | Trong chip, nối qua đầu đọc PC/SC | Chạy applet được cài trên chip. |
-| BE | Docker, cổng host hiện được override thành `18080` | Phân quyền, đăng ký khóa công khai, challenge, xác minh chữ ký và quản lý phiên. |
-| MySQL | Docker | Lưu credential, khóa công khai, challenge, trạng thái và lịch sử. |
-
-**Quan trọng:** MOCK không thực thi file `IdentityApplet.java`. MOCK là một bản mô phỏng riêng bằng `InMemorySimulatorTransport.java`; hai bản phải được đối chiếu khi thêm chức năng.
-
-## 2. Mở file nào để đọc code?
-
-Các đường dẫn dưới đây tương đối với chính file Markdown này, có thể bấm mở trong trình xem Markdown hỗ trợ liên kết file.
-
-| Ký hiệu | File | Hàm/điểm cần đọc |
-|---|---|---|
-| UI | [main.jsx](../SmartCard-FE/src/web/main.jsx) | `readCard`, `requireCurrentCard`, `provisionCardProfile`, `readCardProfile`, `enrollCard`, `cardSignIn`, `reprovisionCard`, `doReprovision`, `retryReprovision`, `loadCardRecords`. |
-| HTTP client | [localCardAgent.js](../SmartCard-FE/src/web/localCardAgent.js) | `request`; các phương thức của `agent`: `health`, `identity`, `sign`, `changePin`, `reset`, `provision`, `profile`. |
-| Chọn transport | [Main.java](../kma-card-agent/src/main/java/vn/kma/agent/Main.java) | `main`, `createTransport`. |
-| Cấu hình | [agent.properties](../kma-card-agent/agent.properties), [AgentConfig.java](../kma-card-agent/src/main/java/vn/kma/agent/AgentConfig.java) | `load`, `getProp`; biến môi trường được ưu tiên hơn file cấu hình. |
-| HTTP server | [LocalBridgeServer.java](../kma-card-agent/src/main/java/vn/kma/agent/LocalBridgeServer.java) | Đăng ký endpoint trong constructor; `handleRequest`, `handleHealth`, `handleIdentity`, `handleSign`, `handleChangePin`, `handleReset`, `handleProvision`, `handleReadProfile`. |
-| APDU client | [CardClient.java](../kma-card-agent/src/main/java/vn/kma/agent/CardClient.java) | `readIdentity`, `signChallenge`, `changePin`, `resetCard`, `provisionProfile`, `readProfile`, `selectApplet`, `sendAndExpectOk`, `encodeProfilePayload`, `sha256Hex`. |
-| MOCK | [InMemorySimulatorTransport.java](../kma-card-agent/src/main/java/vn/kma/agent/InMemorySimulatorTransport.java) | `transmit`, `regenerateIdentityAndKeys`, `handleVerifyPin`, `handleVerifyAdminPuk`, `handleSign`, `handleChangePin`, `handleResetAndRekey`, `handleWriteProfile`, `handleReadProfile`. |
-| Oracle transport | [SimulatorTransport.java](../kma-card-agent/src/main/java/vn/kma/agent/SimulatorTransport.java) | `isCardPresent`, `connect`, `transmit`, `disconnect`, `registerSocketProvider`. |
-| PC/SC transport | [PcscTransport.java](../kma-card-agent/src/main/java/vn/kma/agent/PcscTransport.java) | `findTerminalWithCard`, `isCardPresent`, `connect`, `transmit`, `disconnect`. |
-| Java Card applet | [IdentityApplet.java](../SmartCard-FE/card-applet/src/kma/idp/card/IdentityApplet.java) | Constructor, `install`, `process`, `receive`, `send`, `deselect`. Các thao tác được phân nhánh theo INS trong `process`. |
-| Gán/thu hồi | [AccountController.java](../SmartCard-BE/src/main/java/vn/kma/idp/account/controller/AccountController.java), [AccountService.java](../SmartCard-BE/src/main/java/vn/kma/idp/account/service/AccountService.java) | `enroll`, `revokeCredential`, `revokeAll`. |
-| Kiểm tra tài khoản/thẻ | [AccountRepository.java](../SmartCard-BE/src/main/java/vn/kma/idp/account/repository/AccountRepository.java) | `lockAccount`, `hasActiveSmartCard`, `requireUnusedCard`, `revokeCredential`, `revokeCard`. |
-| Cấp lại thẻ | [SmartCardManagementController.java](../SmartCard-BE/src/main/java/vn/kma/idp/credential/controller/SmartCardManagementController.java), [SmartCardReprovisionService.java](../SmartCard-BE/src/main/java/vn/kma/idp/credential/service/SmartCardReprovisionService.java) | `lookup`, `enrollmentChallenge`, `reprovision`, `revokeActiveCard`, `fingerprintOf`. |
-| Challenge cấp lại | [SmartCardEnrollmentChallengeRepository.java](../SmartCard-BE/src/main/java/vn/kma/idp/credential/repository/SmartCardEnrollmentChallengeRepository.java) | `findByIdForUpdate`, `markConsumed`. |
-| Đăng nhập | [AuthController.java](../SmartCard-BE/src/main/java/vn/kma/idp/auth/controller/AuthController.java), [AuthService.java](../SmartCard-BE/src/main/java/vn/kma/idp/auth/service/AuthService.java) | `challenge`, `verify`, `createSession`. |
-| Truy vấn xác thực | [AuthRepository.java](../SmartCard-BE/src/main/java/vn/kma/idp/auth/repository/AuthRepository.java) | `findCardForAccount`, `findChallengeWithCard`, `consumeChallenge`, `recordCredentialUse`, `isSessionActive`. |
-| MFA sau khi ký | [MfaService.java](../SmartCard-BE/src/main/java/vn/kma/idp/auth/service/MfaService.java) | `afterPrimary`, `verify`. |
-| Thẻ/lịch sử | [CardManagementController.java](../SmartCard-BE/src/main/java/vn/kma/idp/credential/controller/CardManagementController.java), [CardManagementService.java](../SmartCard-BE/src/main/java/vn/kma/idp/credential/service/CardManagementService.java), [CardManagementRepository.java](../SmartCard-BE/src/main/java/vn/kma/idp/credential/repository/CardManagementRepository.java) | Controller `cards`, `history`; service `list`; repository `cards`, `history`. |
-| Phân quyền BE | [AccessService.java](../SmartCard-BE/src/main/java/vn/kma/idp/security/AccessService.java) | `require`, `requireAccount`. |
-| Thông báo lỗi FE | [errors.json](../SmartCard-FE/src/web/errors.json), [errorMessages.js](../SmartCard-FE/src/web/errorMessages.js) | Mã lỗi và `formatError`. |
-
-## 3. Thuật toán nào dùng vào việc gì?
-
-| Thuật toán/cơ chế | Dùng cho | Nơi thực hiện | Không dùng cho |
-|---|---|---|---|
-| AES-128-CBC | Mã hóa hồ sơ trước khi lưu; giải mã khi đọc | MOCK: `handleWriteProfile`, `handleReadProfile`; applet: `process`, INS `52`/`54` | Không phải thuật toán đăng nhập, không mã hóa toàn bộ request HTTP. |
-| Padding theo khối AES | Đưa dữ liệu về bội số 16 byte | MOCK: `AES/CBC/PKCS5Padding`; applet: tự thêm/bỏ padding rồi dùng `ALG_AES_BLOCK_128_CBC_NOPAD` | Base64 không thay thế padding mật mã này. |
-| RSA-2048 | Sinh cặp khóa, dùng khóa riêng để ký | MOCK: `regenerateIdentityAndKeys`; applet: constructor `KeyPair` và `genKeyPair` | Không dùng RSA để mã hóa hồ sơ. |
-| SHA-256 kết hợp RSA PKCS#1 v1.5 | Ký challenge, xác minh bằng khóa công khai | Java: `Signature.getInstance("SHA256withRSA")`; applet: `ALG_RSA_SHA_256_PKCS1`; BE: `AuthService.verify`, `SmartCardReprovisionService.reprovision` | Không giải mã chữ ký để lấy lại challenge; BE đã giữ challenge gốc. |
-| SHA-256 fingerprint | Tạo dấu vân tay khóa công khai để đối chiếu | `CardClient.sha256Hex` trên DER SPKI; `SmartCardReprovisionService.fingerprintOf` | Fingerprint không phải khóa riêng hay chữ ký. |
-| SHA-256 lưu challenge | Lưu trường hash phục vụ bản ghi challenge | `AuthService.challenge` gọi `hash(payload)`; bước verify hiện dùng `challenge_payload` gốc | Không thay thế bước xác minh RSA. |
-| Sinh ngẫu nhiên an toàn | Khóa AES, IV, Card ID, cặp RSA và nonce challenge | Java `SecureRandom`, `KeyPairGenerator`; Java Card `RandomData.ALG_SECURE_RANDOM`, `genKeyPair` | Card ID là định danh, không phải mật khẩu. |
-| PIN/PUK và bộ đếm thử sai | Cho phép ký, đổi PIN, ghi hồ sơ, reset | MOCK: các hàm kiểm tra và bộ đếm; applet: `OwnerPIN` | PIN/PUK không phải khóa AES, không dùng trực tiếp làm khóa RSA. |
-| Base64, HEX, UTF-8, DER SPKI | Biểu diễn/chuyển đổi dữ liệu | FE, `CardClient`, BE | Đây là mã hóa biểu diễn, không có tác dụng giữ bí mật. |
-
-SHA-256 trong `SHA256withRSA` được thư viện thực hiện trên bytes challenge. Không băm thủ công challenge trước rồi gọi tiếp `SHA256withRSA` nếu muốn giữ đúng giao thức hiện tại.
-
-## 4. Chọn MOCK, Oracle hay thẻ thật
-
-`Main.main()` đọc cấu hình rồi gọi `createTransport()`:
-
-| `agent.transport` | Đối tượng được tạo | Điều kiện |
-|---|---|---|
-| `MOCK` | `InMemorySimulatorTransport` | Không cần Oracle hoặc đầu đọc. Thẻ được sinh trong RAM khi agent khởi động. |
-| `SIMULATOR` | `SimulatorTransport` | Oracle chạy, socket provider được nạp, đúng cổng, có applet với AID tương ứng. |
-| `PCSC` | `PcscTransport` | Đầu đọc, driver, thẻ và applet phù hợp. |
-
-Cấu hình source tại thời điểm viết: `MOCK`, cổng `18787`, AID `F04B4D4149445001`.
-
-MOCK báo `transportMode: MOCK` nhưng `transport: SIMULATOR` trên API. Đây là cách code biểu diễn thẻ giả lập cho BE; không có nghĩa Oracle đang chạy.
-
-Build/run agent: [build.ps1](../kma-card-agent/build.ps1), [run.ps1](../kma-card-agent/run.ps1). Build/cài applet: [build.ps1](../SmartCard-FE/card-applet/build.ps1), [install-simulator.ps1](../SmartCard-FE/card-applet/install-simulator.ps1), [InstallApplet.java](../SmartCard-FE/card-applet/tools/InstallApplet.java).
-
-## 5. Luồng kiểm tra agent và đọc định danh thẻ
-
-### 5.1 Kiểm tra sức khỏe
-
-`agent.health()` gọi `GET /health` → `LocalBridgeServer.handleHealth()` → `CardClient.isCardPresent()` → transport `isCardPresent()`.
-
-| Kết quả | Ý nghĩa |
+| Thành phần | Trách nhiệm / source |
 |---|---|
-| Không gọi được HTTP `18787` | Agent chưa chạy hoặc trình duyệt/kết nối đang chặn. |
-| Agent `UP`, `cardPresent=false` | Agent sống nhưng transport chưa thấy thẻ/simulator. Đây là nguyên nhân toast “Chưa có thẻ hoặc đầu đọc sẵn sàng”. |
-| Agent `UP`, `cardPresent=true` | Đã thấy thẻ ở mức transport; vẫn phải SELECT applet và đọc thông tin để biết applet/giao thức phù hợp. |
+| FE | `SmartCard-FE/src/web/main.jsx`: thao tác; `localCardAgent.js`: HTTP Agent |
+| BE | `SmartCard-BE/src/main/java/vn/kma/idp`: quyền, gán/thu hồi, challenge, xác minh chữ ký, phiên |
+| Agent 18787 | `kma-card-agent/.../LocalBridgeServer.java`: quyền và endpoint; `CardClient.java`: đóng gói APDU |
+| Oracle 9025 | `SimulatorTransport.java`: Oracle Socket Provider → applet trong simulator. Cổng này không phải HTTP |
+| Applet | `SmartCard-FE/card-applet/src/kma/idp/card/IdentityApplet.java`: `process`, `deselect` |
+| MOCK / PCSC | `InMemorySimulatorTransport.java`: mô phỏng riêng trong Java; `PcscTransport.java`: đầu đọc/chip thật |
 
-`cardPresent=true` không xác nhận thẻ đã được gán tài khoản trên BE.
+Compose build **`./SmartCard-BE`** và **`./SmartCard-FE`**, không build thư mục trùng tên khác. `compose.yaml` + `compose.override.yaml`: web 8787, BE 18080, MySQL 13306. Agent và Oracle chạy riêng trên Windows, không nằm trong Compose.
 
-### 5.2 Đọc Card ID, khóa công khai và fingerprint
+## 2. AES: dữ liệu và hai hộp khóa
 
-1. UI `readCard()` gọi `agent.identity(transport)`.
-2. HTTP `GET /card/identity` → `handleIdentity()` → `CardClient.readIdentity()`.
-3. `selectApplet()` gửi SELECT theo AID cấu hình.
-4. `readIdentityConnected()` gửi INS `10`, `20`, `21` để lấy Card ID, RSA modulus và exponent.
-5. Agent dựng public key DER SPKI bằng `encodeRsaSpkiDer()`, chuyển Base64 và tính fingerprint SHA-256.
-6. FE hiển thị Card ID và fingerprint để người cấp thẻ đối chiếu.
+| Lớp | Thuật toán / logic | File, hàm |
+|---|---|---|
+| Khóa dữ liệu DEK | AES-128, ngẫu nhiên 16 byte; không lấy trực tiếp PIN làm DEK | Applet `PinKeyVault.prepareReset`, `initialize` |
+| Dẫn xuất khóa bọc | PBKDF2-HMAC-SHA256, 4.096 vòng, salt ngẫu nhiên 16 byte | Applet `PinKeyVault.derive` |
+| Hộp PIN và hộp PUK | Hai bản bọc cùng DEK bằng AES-GCM; mỗi hộp 60 byte = salt16 + nonce12 + DEK mã hóa16 + tag16; AAD phân biệt loại hộp | `PinKeyVault.stage`, `unlock`, `apply` |
+| Hồ sơ và ảnh | AES-128-CBC, IV ngẫu nhiên 16 byte, padding PKCS#7; dữ liệu rõ chỉ dùng khi xử lý/đọc | `IdentityApplet.process` nhánh 52/54; `PortraitStore.encryptTail`, `read` |
+| Kết thúc phiên | Xóa khóa rõ và dữ liệu tạm; reset trạng thái xác thực PIN/PUK | `CardClient.closeSession` → INS58; applet `deselect`, `PinKeyVault.close` |
 
-Khóa riêng RSA không nằm trong response này. BE chỉ cần khóa công khai để xác minh chữ ký về sau.
+Đổi PIN hoặc PUK chỉ bọc lại DEK, không mã hóa lại toàn bộ hồ sơ, không đổi RSA/Card ID. Reset để cấp lại sinh DEK mới. Bản MOCK tương ứng nằm tại `kma-card-agent/.../PinKeyVault.java`, `InMemorySimulatorTransport.java`, `MockPortraitStore.java`.
 
-## 6. Luồng nạp hồ sơ và mã hóa AES
+SHA-256 của gói truyền dùng đối chiếu dữ liệu; không phải MAC cho ciphertext CBC lưu trên thẻ. APDU đọc trả dữ liệu rõ cho Agent sau xác thực; không có secure messaging APDU trong luồng này.
 
-**Mục đích:** lưu mã người dùng, họ tên, đơn vị và thời điểm cấp ở phía thẻ. Luồng này không tự đăng ký quyền đăng nhập trên BE.
+## 3. RSA và xác thực thẻ
+
+RSA-2048 sinh trong applet; private key không có lệnh xuất, BE chỉ giữ public key SPKI và liên kết tài khoản. Chữ ký dùng **SHA-256 + RSA PKCS#1 v1.5** (`SHA256withRSA`), không dùng RSA để mã hóa ảnh/hồ sơ. Fingerprint là SHA-256 của public key DER.
 
 ```mermaid
 sequenceDiagram
-    participant U as Web
-    participant A as Agent HTTP
-    participant C as CardClient
-    participant T as Thẻ hoặc MOCK
-    U->>A: POST /card/provision, hồ sơ và PUK
-    A->>C: provisionProfile()
-    C->>T: SELECT applet
-    C->>T: INS 44, kiểm tra PUK
-    T-->>C: Thành công hoặc lỗi PUK
-    C->>T: INS 52, hồ sơ UTF-8
-    Note over T: IV ngẫu nhiên, AES-128-CBC, lưu bản mã
-    C->>T: INS 54, đọc lại hồ sơ
-    Note over T: Giải mã AES và bỏ padding
-    T-->>C: Hồ sơ rõ
-    C-->>A: UserProfile
-    A-->>U: Hiển thị dữ liệu đã ghi
+    participant FE as FE
+    participant Agent as Agent
+    participant BE as BE
+    participant Card as Applet
+    FE->>Agent: username + PIN, card/login
+    Agent->>BE: smart-card/start, username
+    BE-->>Agent: challenge + selector thẻ
+    Agent->>Card: SELECT → VERIFY PIN → SIGN
+    Card-->>Agent: chữ ký RSA
+    Agent-->>FE: challengeId + chữ ký
+    FE->>BE: smart-card/verify
+    BE-->>FE: phiên hoặc bước MFA
 ```
 
-### 6.1 Đường đi qua file/hàm
+- BE chọn thẻ đang hoạt động của tài khoản; challenge gắn credential, có hạn và chỉ tiêu thụ một lần khi xác minh thành công.
+- Agent chọn đúng thẻ bằng selector do BE trả, giải Base64 rồi ký **raw bytes** dài 32–100 byte. PIN không gửi lên BE.
+- BE kiểm tra trạng thái tài khoản/thẻ, hạn và chữ ký; MFA vẫn áp dụng trước khi cấp phiên.
+- Source: FE `cardSignIn`; Agent `handleLogin`, `CardClient.signChallenge`; applet `process` INS40/30; BE `CardAgentController.start`, `AuthService.challenge/verify`, `SmartCardProofService.verify`.
 
-| Bước | File/hàm | Xử lý |
-|---|---|---|
-| Nhập liệu | UI `provisionCardProfile()` | Thu thập `userCode`, `fullName`, `orgUnit`, `adminPuk`; ghi `issuedAt`. |
-| Chống đổi nhầm thẻ | UI `requireCurrentCard()` | Đọc lại định danh, đối chiếu với thẻ đã chọn. |
-| Gửi HTTP | HTTP client `agent.provision()` | Gọi `/card/provision` trên loopback. |
-| Nhận request | Agent `handleProvision()` | Chuẩn hóa dữ liệu, chuyển PUK thành `char[]`, gọi card client. |
-| Đóng gói | `CardClient.encodeProfilePayload()` | Tạo UTF-8 dạng `userCode|fullName|orgUnit|issuedAt`; giới hạn 240 byte sau mã hóa UTF-8. |
-| Xác nhận PUK và ghi | `CardClient.provisionProfile()` | SELECT → `44` → `52` → đọc lại bằng `54`. |
-| Mã hóa trong MOCK | `handleWriteProfile()` | Kiểm tra đã xác minh PUK, sinh IV 16 byte, AES-CBC với khóa AES 16 byte, lưu `userProfile` là ciphertext và `profileIv`. |
-| Mã hóa trong applet | `IdentityApplet.process()`, `case 0x52` | Kiểm tra `adminPuk.isValidated()`, tự padding, AES-CBC, dùng hai vùng lưu và transaction đổi vùng hiện hành. |
+### BE biết ai đăng nhập bằng cách nào?
 
-Ví dụ hồ sơ trước khi mã hóa: `SV001|Nguyễn Văn A|ATTT|2026-12-03T14:00:00Z`.
+**Có gửi username lên BE. Không gửi file thẻ `.bin`, PIN hoặc private key lên BE.** Username xác định tài khoản muốn đăng nhập; chữ ký chứng minh sử dụng được thẻ đã cấp cho tài khoản đó.
 
-AES dùng khóa ngẫu nhiên riêng của thẻ, **không lấy PUK làm khóa AES**. PUK chỉ cho phép thực hiện thao tác ghi.
+Ví dụ nhập **username A + PIN của thẻ A**, trong khi simulator đang chạy thẻ B:
 
-### 6.2 Vì sao đọc lại vẫn thấy đúng dữ liệu?
+1. FE `cardSignIn` gọi Agent `POST /card/login` với username A và PIN.
+2. Agent `handleLogin` → `AgentBackend.start` gửi **chỉ username A** đến BE `POST /api/v1/auth/smart-card/start`.
+3. BE `CardAgentController.start` tra MySQL theo username → tài khoản → credential/thẻ đang ACTIVE. BE tạo challenge gắn với tài khoản và credential, trả `challengeId`, `payload`, `cardSelector`. Selector là SHA-256 của Card ID, dùng chọn thẻ, không phải bằng chứng đăng nhập.
+4. Agent `OracleCardInventory.loginCard` tìm đúng thẻ theo selector. Nếu đang chạy B: lưu và dừng B → nạp file `card-<slotA>.bin` vào Oracle trên **cùng cổng9025**. File A nằm trên máy chạy Agent; không được upload lên BE.
+5. `CardClient.signChallenge` SELECT applet → INS40 kiểm tra PIN → INS30 ký challenge bằng private key A. PIN sai thì không ký; chỉ biết username hoặc chọn đúng file chưa đủ để đăng nhập.
+6. Agent trả **`challengeId` + `signature`** cho FE. FE gửi hai giá trị này đến BE `POST /api/v1/auth/smart-card/verify`.
+7. BE tra challengeId để biết tài khoản/credential đã gắn ở bước3, dùng public key đã đăng ký để kiểm tra chữ ký, trạng thái và thời hạn. Thành công mới tiêu thụ challenge rồi tiếp tục MFA/cấp phiên; không cần gửi lại username ở bước này.
 
-`readCardProfile()` → `agent.profile()` → `GET /card/profile` → `handleReadProfile()` → `CardClient.readProfile()` → INS `54`.
+| Dữ liệu | Đi đến đâu? |
+|---|---|
+| Username A | FE → Agent → BE để xác định tài khoản |
+| PIN A | Chế độ REQUEST_BODY: FE → Agent → applet; không gửi BE. Chế độ NATIVE_DIALOG: nhập tại Agent |
+| File `.bin` A | Ổ đĩa máy chạy Agent → Oracle Simulator để khôi phục bộ nhớ thẻ |
+| Challenge | BE → Agent → applet để ký |
+| Challenge ID và chữ ký | Agent → FE → BE để xác minh |
+| Public key A | BE đã lưu khi cấp thẻ; dùng xác minh chữ ký |
+| Private key RSA / DEK AES | Trong trạng thái thẻ; không có trong request đăng nhập gửi BE |
 
-- MOCK: `handleReadProfile()` giải mã bằng `profileKey` và `profileIv`.
-- Applet: `process`, `case 0x54`, giải mã từ vùng hồ sơ hiện hành và bỏ padding.
-- `CardClient.readProfileConnected()` chuyển bytes thành UTF-8, tách dấu `|` và tạo `UserProfile`.
+**Câu trả lời khi trình bày:** “Hệ thống biết tài khoản từ username gửi lên backend. Backend tạo challenge gắn với tài khoản và thẻ đã đăng ký. Agent nạp đúng thẻ, xác thực PIN rồi yêu cầu thẻ ký. Backend dùng public key đã lưu để xác minh chữ ký; file thẻ và khóa bí mật không gửi lên backend.”
 
-Dữ liệu lưu trên thẻ là bản mã; dữ liệu trả về để UI hiển thị là bản rõ. AES ở đây bảo vệ dữ liệu khi lưu, không phải mã hóa đầu cuối toàn bộ đường truyền. Endpoint đọc hồ sơ hiện không yêu cầu PIN/PUK; lớp agent vẫn kiểm tra request theo cấu hình của nó.
+## 4. Tạo thẻ và kho Oracle
 
-## 7. Luồng gán thẻ lần đầu cho tài khoản
-
-**Mục đích:** BE ghi nhận “tài khoản này được đăng nhập bằng khóa riêng tương ứng với public key này”.
-
-1. UI `enrollCard()` tải danh sách tài khoản và yêu cầu chọn người nhận.
-2. Đọc lại thẻ để tránh đổi thẻ giữa lúc mở form và bấm xác nhận.
-3. Gọi `POST /api/v1/accounts/{id}/smart-cards` với `cardIdentifier`, `publicKeySpki`, `transport`.
-4. `AccountController.enroll()` gọi `AccessService.requireAccount(..., "credential.manage", id)`.
-5. `AccountService.enroll()` khóa bản ghi tài khoản, kiểm tra trạng thái, transport và public key RSA.
-6. `AccountRepository.hasActiveSmartCard()` chặn tài khoản đã có thẻ ACTIVE; `requireUnusedCard()` chặn Card ID đã đăng ký hoặc đã thu hồi.
-7. Ghi `credential` và `smart_card_credential`, kích hoạt tài khoản qua `activateAccount()`, ghi audit.
-
-Không dùng AES trong giao dịch đăng ký này. BE nhận public key, không nhận khóa riêng hoặc khóa AES.
-
-**Giới hạn hiện tại:** API gán lần đầu kiểm tra cấu trúc public key nhưng chưa yêu cầu chữ ký proof-of-possession. Luồng cấp lại ở mục 10 có thêm bước đó. Không nhầm hai mức kiểm tra.
-
-## 8. Luồng đăng nhập bằng thẻ và chữ ký RSA
-
-```mermaid
-sequenceDiagram
-    participant U as Web
-    participant B as Backend
-    participant A as Agent
-    participant T as Thẻ hoặc MOCK
-    U->>A: Đọc Card ID và public key
-    A-->>U: Định danh thẻ
-    U->>B: username và Card ID
-    B->>B: Kiểm tra thẻ ACTIVE thuộc tài khoản
-    B->>B: Tạo nonce, lưu challenge có hạn 60 giây
-    B-->>U: challengeId và payload Base64
-    U->>A: payload và PIN
-    A->>T: INS 40, xác minh PIN
-    A->>T: INS 30, bytes challenge
-    T->>T: SHA-256 và ký RSA bằng private key
-    T-->>A: Chữ ký 256 byte
-    A-->>U: Chữ ký Base64
-    U->>B: challengeId và chữ ký
-    B->>B: Kiểm tra thời hạn, trạng thái, chữ ký và dùng một lần
-    B-->>U: Phiên đăng nhập hoặc bước MFA tiếp theo
-```
-
-### 8.1 Tạo challenge ở BE
-
-UI `cardSignIn()` gọi `AuthController.challenge()` → `AuthService.challenge()`.
-
-- `AuthRepository.findCardForAccount()` yêu cầu credential và thẻ đều ACTIVE, chưa hết hạn và thuộc đúng tài khoản.
-- Payload là prefix `KMA-IDP-SMARTCARD-AUTH-V1:` nối với 32 byte nonce ngẫu nhiên.
-- BE lưu vào `smart_card_challenge`, có thời hạn 60 giây và trạng thái tiêu thụ một lần.
-- Base64 chỉ để truyền bytes qua JSON.
-
-### 8.2 Thẻ ký challenge
-
-`agent.sign()` → `handleSign()` → `CardClient.signChallenge()`:
-
-1. Decode Base64, kiểm tra payload dài 32–100 byte.
-2. SELECT applet, gửi `40` để xác minh PIN.
-3. Gửi `30` chứa **bytes challenge gốc**, không phải chuỗi Base64.
-4. MOCK `handleSign()` dùng `SHA256withRSA`; applet `case 0x30` dùng `ALG_RSA_SHA_256_PKCS1` và `keys.getPrivate()`.
-5. Agent yêu cầu chữ ký RSA-2048 dài 256 byte, chuyển Base64 và trả về FE.
-
-### 8.3 BE xác minh
-
-FE gọi `/api/v1/auth/smart-card/verify` → `AuthService.verify()`:
-
-- Challenge còn hạn, chưa dùng; tài khoản/thẻ/credential vẫn hợp lệ.
-- Đọc public key đã đăng ký; dùng `Signature.getInstance("SHA256withRSA")` xác minh chữ ký trên challenge gốc đã lưu.
-- `AuthRepository.consumeChallenge()` cập nhật có điều kiện để chống dùng lại challenge, kể cả yêu cầu đồng thời.
-- Ghi lần sử dụng credential và chuyển sang `MfaService.afterPrimary(..., "SMART_CARD")`.
-- Có thể còn yêu cầu TOTP, thiết lập MFA hoặc điều kiện WebAuthn theo chính sách; chữ ký đúng chưa luôn đồng nghĩa đã cấp access token ngay.
-
-**Không gửi private key, PIN hay PUK lên BE trong luồng này.** Với `REQUEST_BODY`, PIN có đi qua trình duyệt và HTTP loopback tới agent. `NATIVE_DIALOG` có cơ chế nhập tại agent; không nên mặc định cho rằng mọi form UI hiện tại đều chuyển sang nhập native.
-
-## 9. Luồng đổi PIN
-
-UI form “Đổi PIN” → `agent.changePin()` → `/card/change-pin` → `handleChangePin()` → `CardClient.changePin()`.
-
-Thứ tự APDU: SELECT → `40` kiểm tra PIN hiện tại → `42` cập nhật PIN mới.
-
-| Điều kiện/hành vi | MOCK | Applet |
-|---|---|---|
-| PIN gửi từ client | 6–12 chữ số | Agent kiểm tra trước khi gửi; applet kiểm tra theo nhánh lệnh. |
-| Kiểm tra PIN | `handleVerifyPin()` | `OwnerPIN.check()` trong `case 0x40`. |
-| Đổi PIN | `handleChangePin()` | `pin.update()` trong `case 0x42`. |
-| Giới hạn thử sai | 5 lần | `OwnerPIN` được cấu hình 5 lần. |
-| Tác động | Không đổi Card ID, RSA key hoặc hồ sơ | Không đổi Card ID, RSA key hoặc hồ sơ. |
-
-Không dùng AES để thực hiện đổi PIN. Đây là xác minh bí mật và cập nhật trạng thái thẻ. Agent xóa các mảng tạm chứa PIN/PUK trong `finally`; không có nghĩa bản PIN/PUK mà thẻ phải giữ để kiểm tra cũng bị xóa sau mỗi thao tác.
-
-## 10. Luồng reset, nạp lại và thay thẻ
-
-### 10.1 Phần reset trên MOCK
-
-`reprovisionCard()` đọc thẻ và gọi BE `lookup()` để biết đang gán cho ai. Sau khi người dùng xác nhận:
-
-1. `agent.reset()` → `/card/reset` → `handleReset()` → `CardClient.resetCard()`.
-2. SELECT → `44` xác minh PUK → `50` reset và re-key.
-3. MOCK `handleResetAndRekey()` xóa hồ sơ, sinh lại khóa AES, Card ID, cặp RSA; đặt PIN mới và khôi phục số lần thử PIN.
-4. FE giữ `pendingReprovision` để có thể tiếp tục nếu bước sau thất bại.
-5. `agent.provision()` nạp hồ sơ mới, mã hóa AES như mục 6.
-
-**Reset và đổi PIN khác nhau:** reset thay cả danh tính mật mã của thẻ; đổi PIN giữ nguyên danh tính.
-
-### 10.2 Đồng bộ thẻ mới lên BE với proof-of-possession
+**Tạo thẻ ảo mới = tạo slot và trạng thái simulator mới, cài một instance applet, sinh Card ID/RSA/DEK riêng.** Không copy thẻ đã cấp để tạo thẻ khác. Thẻ vật lý mới là chip khác được cài applet; tạo bản ghi DB không tạo ra chip.
 
 ```mermaid
 flowchart TD
-    R["Reset thẻ bằng PUK"] --> N["Card ID, AES key và RSA key mới"]
-    N --> P["Nạp hồ sơ bằng AES"]
-    P --> C["BE tạo enrollment challenge"]
-    C --> S["Thẻ mới ký bằng PIN mới"]
-    S --> V{"BE xác minh chữ ký"}
-    V -->|"Đúng"| TX["Giao dịch thay thẻ"]
-    TX --> OLD["Thu hồi thẻ và phiên cũ"]
-    OLD --> NEW["Kích hoạt credential thẻ mới"]
-    V -->|"Lỗi"| RETRY["Giữ trạng thái chờ đồng bộ"]
-    RETRY --> C
+    Refresh["Đồng bộ kho với BE"] --> Free{"Còn thẻ FREE?"}
+    Free -->|Có| List["Trả danh sách theo quyền"]
+    Free -->|Không, có quyền quản trị| Save["Lưu và dừng thẻ đang chạy"]
+    Save --> New["Slot mới → Oracle → cài CAP"]
+    New --> Init["Applet sinh ID và khóa riêng"]
+    Init --> Commit["Lưu snapshot và index rồi công bố"]
+    Commit --> List
 ```
 
-UI `doReprovision()` thực hiện:
+- Một cổng **9025**, một thẻ đang chạy; có thể có nhiều file trạng thái. Chọn B: lưu/dừng A → nạp file B. Chọn A lại: khôi phục file A. Không cần người dùng tự khởi động lại cổng.
+- Khi không còn FREE, chỉ người có quyền quản trị được bổ sung một thẻ dự phòng. Người thường chỉ thấy và truy cập thẻ được cấp.
+- `oracle-simulator/state/card-<slotId>.bin`: bộ nhớ từng thẻ; `inventory.properties`: slot ↔ Card ID; `reset.pending`: đối chiếu reset bị mất phản hồi; `managed/`: log và tiến trình đang quản lý. Slot không đổi khi đổi chủ.
+- Lỗi lưu, thiếu file hoặc trùng ID: dừng chuyển/công bố; không thay bằng thẻ trắng.
+- Source: `OracleCardInventory.synchronize/create/activate/refreshed`; `OracleSimulatorRuntime.load/save`; `oracle-simulator/runtime-control.ps1`; `SimulatorProcess.cs`; `card-applet/tools/InstallApplet.java`.
 
-| Bước | API/hàm | Chi tiết |
-|---|---|---|
-| Lấy challenge | `POST .../smart-cards/enrollment-challenge` → `enrollmentChallenge()` | Kiểm tra quyền, tài khoản, transport, public key và xung đột thẻ. |
-| Ràng buộc challenge | `SmartCardReprovisionService.enrollmentChallenge()` | Prefix `KMA-IDP-SMARTCARD-ENROLL-V1:` + 32 byte nonce; thời hạn 60 giây; gắn với admin, tài khoản đích, Card ID, fingerprint và transport. |
-| Chứng minh giữ private key | `agent.sign()` → `signChallenge()` | Dùng PIN mới để ký payload bằng khóa RSA riêng mới. |
-| Xác nhận | `POST .../smart-cards/reprovision` → `reprovision()` | Khóa challenge, kiểm tra binding/thời hạn/chưa dùng; xác minh RSA. |
-| Thay thẻ nguyên tử | `reprovision()`, `revokeActiveCard()` | Khóa tài khoản; kiểm tra Card ID mới; thu hồi các thẻ ACTIVE hiện có của tài khoản; thu hồi session/refresh token cũ; ghi credential và thẻ mới, audit. |
+## 5. Nạp, đọc và cấp hồ sơ
 
-`oldCardIdentifier` không còn là nguồn duy nhất để biết thẻ nào phải thu hồi. BE tự tìm thẻ ACTIVE theo tài khoản, nên mất thẻ cũ hoặc bỏ trống trường này vẫn không để lại hai thẻ hoạt động.
-
-Các thay đổi BE trong giao dịch được rollback nếu giao dịch thất bại. **Reset thẻ và ghi MySQL là hai hệ thống khác nhau, không có transaction chung:** BE rollback không khôi phục lại khóa đã bị reset ở thẻ.
-
-`retryReprovision()` dùng trạng thái chờ trong FE để đọc đúng thẻ mới, nạp tiếp hồ sơ nếu cần, lấy challenge mới rồi thử đồng bộ. Không reset thêm lần nữa khi chỉ cần đồng bộ. Trạng thái chờ hiện nằm trong React state, không phải nhật ký bền vững qua việc tải lại trang.
-
-Luồng gán lần đầu `AccountService.enroll()` có bước kích hoạt tài khoản. Luồng `reprovision()` hiện không có bước `activateAccount()` tương tự; tài khoản còn PENDING cần được xử lý theo luồng kích hoạt/gán phù hợp.
-
-### 10.3 Giới hạn Oracle hiện tại
-
-Source `IdentityApplet.process()` hiện đã bổ sung `case 0x50` để reset/re-key và xóa cả ảnh theo cùng vòng đời hồ sơ. CAP đã build được, nhưng chưa chạy trên Oracle/thẻ thật. Applet đã cài trước đó cần cập nhật rõ ràng; endpoint ở agent không tự cập nhật firmware.
-
-Một applet khác đã cài trên Oracle có thể có hành vi khác; cần xác định đúng AID và source/CAP đã triển khai trước khi kết luận.
-
-## 11. Quy tắc một tài khoản — một thẻ hoạt động
-
-```mermaid
-stateDiagram-v2
-    [*] --> ChuaCoThe
-    ChuaCoThe --> CoTheHoatDong: Gán thẻ
-    CoTheHoatDong --> CoTheHoatDong: Cấp thêm bị từ chối
-    CoTheHoatDong --> DaThuHoi: Thu hồi thẻ
-    DaThuHoi --> CoTheHoatDong: Gán thẻ mới
-    CoTheHoatDong --> DangThayThe: Reset hoặc thay thẻ
-    DangThayThe --> CoTheHoatDong: BE thu hồi cũ và nhận thẻ mới
-```
-
-Sơ đồ biểu diễn trạng thái nghiệp vụ, không phải tất cả đều là giá trị `status` được lưu trong database. “Cấp thêm bị từ chối” không làm thay đổi dữ liệu.
-
-| Ràng buộc | Nơi kiểm soát |
+| Thao tác | Luồng xử lý chính |
 |---|---|
-| Tối đa một credential SMART_CARD ACTIVE/tài khoản | `hasActiveSmartCard()` trong luồng gán, khóa tài khoản và unique index tại [V10__one_active_smart_card_per_account.sql](../SmartCard-BE/src/main/resources/db/migration/V10__one_active_smart_card_per_account.sql). |
-| Card ID không gán cho hai tài khoản | `requireUnusedCard()`, kiểm tra trong cấp lại, unique `smart_card_credential.card_identifier` trong [V1__idp_baseline.sql](../SmartCard-BE/src/main/resources/db/migration/V1__idp_baseline.sql). |
-| Giữ lịch sử | Chuyển credential và thẻ sang REVOKED; không xóa bản ghi cũ. |
-| Card ID đã thu hồi | Unique Card ID hiện áp dụng cả lịch sử. Muốn tái sử dụng thẻ vật lý phải reset để có Card ID/khóa mới, không gán lại nguyên ID đã nghỉ. |
-| Dữ liệu cũ đã có nhiều thẻ ACTIVE | Migration V10 sẽ thất bại thay vì tự chọn một thẻ để giữ. Cần xác định thẻ hợp lệ trước khi xử lý dữ liệu. |
+| Nạp hồ sơ | FE `provisionCardProfile` → Agent `handleProvision` kiểm tra quyền và chủ thẻ → `CardClient.provisionProfile` xác thực PUK → applet mã hóa/lưu → đọc lại đối chiếu → toast thành công |
+| Ảnh tùy chọn | FE `portrait.js`/`PortraitPicker.jsx`: JPG/PNG giải mã thật, tối đa 5 MB; cắt 3:4, resize150×200, JPEG≤8192 byte. Agent `PortraitData` giải mã kiểm tra lại; không chọn ảnh mới khi cập nhật thì giữ ảnh cũ |
+| Truyền ảnh | Gói gồm độ dài hồ sơ2 + hồ sơ≤240 + độ dài ảnh2 + JPEG≤8192, tối đa8436 byte. BEGIN tổng độ dài + SHA-256 → WRITE từng khối220 byte có offset → COMMIT → READ theo offset/count |
+| Bộ nhớ ảnh | `PortraitStore`: hai bank persistent 8448 byte/bank, IV và metadata riêng, tái sử dụng khi thay ảnh. Chỉ ciphertext vào bank; hash, giới hạn và JPEG hợp lệ mới đổi bank trong transaction. Thiếu khối/mất kết nối không công nhận ảnh mới |
+| Đọc hồ sơ | FE `readCardProfile` → Agent `handleReadProfile` kiểm tra quyền → VERIFY PIN → đọc/giải mã hồ sơ và ảnh → UI; hồ sơ không có ảnh vẫn đọc được |
+| Cấp thẻ | FE `enrollCard`: người nhận chưa có thẻ hoạt động, mã hồ sơ trùng username → đọc đúng danh tính → đổi PUK riêng → BE lưu credential, Card ID và public key |
 
-Các khóa và ràng buộc database bảo vệ cả trường hợp hai yêu cầu cấp thẻ chạy đồng thời; không chỉ phụ thuộc việc UI vô hiệu hóa nút.
+Applet kiểm tra giới hạn và cấu trúc JPEG; giải mã ảnh thực tế thực hiện ở FE/Agent. Hai bank ảnh đã chiếm16.896 byte, chưa tính IV, metadata, hồ sơ, RSA và vault; giới hạn8KiB không có nghĩa thẻ chỉ cần8KiB bộ nhớ. Dung lượng chip thực tế chưa xác minh.
 
-## 12. Thu hồi thẻ và xem lịch sử
+## 6. PIN, PUK, trả kho và cấp lại
 
-### 12.1 Thu hồi
-
-Gọi `DELETE /api/v1/accounts/credentials/{id}` → `AccountController.credential()` → `AccountService.revokeCredential()`.
-
-- BE kiểm tra quyền, bảo vệ tài khoản quản trị theo quy tắc hiện có và khóa bản ghi liên quan.
-- `AccountRepository.revokeCredential()` đổi trạng thái credential; `revokeCard()` đổi trạng thái thẻ.
-- `revokeAll()` thu hồi phiên của tài khoản; audit ghi nhận thao tác.
-- Challenge được tạo trước đó vẫn bị `AuthService.verify()` từ chối khi kiểm tra lại trạng thái thẻ/credential.
-
-Thu hồi ở BE không xóa khóa riêng trên thẻ. Nó làm hệ thống không còn chấp nhận khóa đó để đăng nhập. Muốn xóa hồ sơ/sinh lại khóa phía thẻ phải thực hiện reset tương ứng.
-
-### 12.2 Danh sách thẻ và lịch sử
-
-`loadCardRecords()` gọi song song:
-
-- `GET /api/v1/me/smart-cards`.
-- `GET /api/v1/me/smart-cards/history`.
-
-Đường đi: `CardManagementController.cards/history()` → `CardManagementService.list()` → `CardManagementRepository.cards/history()` → MySQL.
-
-Đây là đọc dữ liệu của BE, không đọc hồ sơ AES trực tiếp từ thẻ. Mặc định đọc tài khoản đang đăng nhập; đọc tài khoản khác cần quyền theo `AccessService.requireAccount()`. Mỗi trang lấy 50 bản ghi; UI hiện hiển thị nhóm lịch sử tải về.
-
-## 13. Ma trận lệnh APDU
-
-Các lệnh nghiệp vụ dùng CLA `80`, P1/P2 `00`; SELECT applet dùng lệnh ISO `00 A4 04 00` với AID.
-
-| INS | Ý nghĩa | Hàm phía agent | MOCK | Applet Java Card |
-|---|---|---|---|---|
-| `10` | Đọc Card ID 16 byte | `readIdentityConnected()` | `transmit()`, nhánh đọc Card ID | `process`, `case 0x10`. |
-| `20` | Đọc modulus RSA | `readIdentityConnected()` | `transmit()` | `process`, `case 0x20`. |
-| `21` | Đọc exponent RSA | `readIdentityConnected()` | `transmit()` | `process`, `case 0x21`. |
-| `30` | Ký challenge | `signChallenge()` | `handleSign()` | `process`, `case 0x30`. |
-| `40` | Xác minh PIN | `signChallenge()`, `changePin()` | `handleVerifyPin()` | `process`, `case 0x40`. |
-| `42` | Đổi PIN sau xác minh | `changePin()` | `handleChangePin()` | `process`, `case 0x42`. |
-| `44` | Xác minh PUK | `resetCard()`, `provisionProfile()` | `handleVerifyAdminPuk()` | `process`, `case 0x44`. |
-| `50` | Reset và sinh lại khóa | `resetCard()` | `handleResetAndRekey()` | `process`, `case 0x50`; đã bổ sung xóa ảnh và sinh lại khóa. |
-| `52` | Ghi hồ sơ, mã hóa AES | `provisionProfile()` | `handleWriteProfile()` | `process`, `case 0x52`. |
-| `54` | Đọc và giải mã hồ sơ | `readProfileConnected()` | `handleReadProfile()` | `process`, `case 0x54`. |
-
-`CardClient.sendAndExpectOk()` nhận response APDU, tách dữ liệu và status word; [CardOperationException.java](../kma-card-agent/src/main/java/vn/kma/agent/CardOperationException.java) chuyển lỗi thành dữ liệu mà HTTP/FE có thể diễn giải. Không nên kết luận hai transport giống nhau hoàn toàn chỉ vì cùng nhận một INS; ví dụ cách trả lỗi khi hết lần thử có thể khác.
-
-## 14. Khóa và dữ liệu đang nằm ở đâu?
-
-| Dữ liệu | Nơi giữ | Có gửi lên BE trong luồng thẻ hiện tại không? |
+| Luồng | Kết quả | Điểm code |
 |---|---|---|
-| Khóa RSA riêng | MOCK: RAM agent; Java Card: đối tượng private key trong applet | Không. |
-| Khóa RSA công khai | Thẻ và bản đăng ký trong `smart_card_credential.public_key_spki` | Có, khi gán/cấp lại. |
-| Khóa AES hồ sơ | MOCK: `profileKey`; applet: `AESKey profileKey` | Không. |
-| Hồ sơ mã hóa và IV | MOCK: `userProfile`, `profileIv`; applet: các vùng `profile`, `profileBackup`, IV và biến chọn vùng | Không phải payload của API gán/cấp lại; FE đọc lại hồ sơ rõ để hiển thị. |
-| PIN | Thẻ/MOCK và dữ liệu nhập tạm thời ở máy trạm | Không gửi BE; chế độ hiện tại `REQUEST_BODY` gửi từ FE tới agent. |
-| Admin PUK | Thẻ/MOCK và dữ liệu nhập tạm thời ở máy trạm | Không gửi BE. |
-| Challenge và chữ ký | Challenge ở BE; chữ ký đi qua thẻ → agent → FE → BE | Có. Đây không phải khóa riêng. |
-| Card ID, trạng thái và lịch sử | Thẻ/agent và database của BE theo từng loại dữ liệu | Có. |
+| Đổi PIN | PIN hiện tại → bọc lại hộp PIN → giữ dữ liệu/ID/RSA | FE đổi PIN; `CardClient.changePin`; INS40/42 |
+| Quên/khóa PIN | Quyền quản trị + PUK → mở DEK bằng hộp PUK → tạo hộp PIN mới và mở khóa PIN | `recoverCardPin`, `handleRecoverPin`, `recoverPin`; INS44/46 |
+| Đổi PUK | Quyền quản trị + PUK hiện tại → bọc lại hộp PUK; PIN giữ nguyên | `changeCardPuk`, `handleChangePuk`, `changePuk`; INS44/48 |
+| Trả kho | Thu hồi liên kết và phiên BE; chưa xóa hồ sơ, chưa đổi khóa. Trạng thái RETURNED chờ xử lý | `CardAgentController` endpoint return |
+| Xóa và cấp lại | Preflight quyền/PIN/PUK trước khi thu hồi → BE thu hồi → reset → ID/RSA/DEK mới, xóa hồ sơ/ảnh → nạp người nhận → enrollment challenge + ký proof-of-possession → BE đăng ký khóa mới | `reprovisionCard`, `validateReset`, `resetCard`; applet INS50; `SmartCardReprovisionService.enrollmentChallenge/reprovision` |
 
-Giá trị lab trong source MOCK: PIN ban đầu `123456`, Admin PUK `99999999`. Source applet hiện cũng khởi tạo hai giá trị này; thẻ/appet đã cài và đã đổi PIN có thể khác. PUK không phải mật khẩu admin web/MySQL.
+Một người có tối đa một thẻ hoạt động. Không nạp B đè hồ sơ A khi thẻ vẫn gán A; phải xóa/cấp lại. PIN và PUK có5 lượt thử. PIN bị khóa có thể phục hồi bằng PUK; PUK bị khóa không có luồng tự mở khóa bằng PUK đó.
 
-MOCK hiện lưu snapshot mã hóa AES-GCM tại `kma-card-agent/.local/mock-cards`, dùng khóa cục bộ và quyền truy cập theo chủ sở hữu. Khởi động lại cùng thư mục cấu hình sẽ khôi phục Card ID, khóa, PIN và hồ sơ/ảnh. Không xóa thư mục này nếu muốn giữ thẻ đã đăng ký. Thẻ RAM từ JAR cũ chưa có snapshot không thể tự khôi phục sau khi tiến trình cũ dừng.
+Reset và BE không nằm trong một transaction chung. Mất phản hồi: làm mới/đối chiếu thẻ, dùng nhật ký reset và trạng thái thực tế; không tự lặp reset. `retryReprovision` tiếp tục phần đăng ký/nạp còn thiếu, không sinh khóa mới lần nữa.
 
-## 15. Quyền thao tác và ranh giới kiểm soát
+## 7. APDU cần nhớ
 
-| Thao tác | UI | BE | Phía thẻ/agent |
-|---|---|---|---|
-| Gán, tra cứu, cấp lại | Quyền `credential.manage` hoặc `idp.manage` theo UI | Controller kiểm tra quyền và tài khoản đích | Cấp lại cần PUK để reset và PIN để ký proof. |
-| Nạp hồ sơ | UI kiểm tra quyền quản lý thẻ | Không đi qua BE ở thao tác ghi hồ sơ trực tiếp | PUK cho phép ghi; agent kiểm tra Host/Origin/header. |
-| Đọc hồ sơ/định danh | UI thao tác với thẻ đang nối | Không dùng BE để đọc hồ sơ trực tiếp | Không yêu cầu PIN/PUK trong lệnh đọc hiện tại. |
-| Đổi PIN | UI yêu cầu PIN hiện tại và PIN mới | Không đi qua BE | Kiểm tra PIN trên thẻ. |
-| Thu hồi | UI theo quyền quản lý | BE kiểm tra quyền, cập nhật trạng thái và phiên | Không cần thẻ hiện diện để thu hồi trên BE. |
-| Đăng nhập | Chọn tài khoản, thẻ và nhập PIN | Kiểm tra tài khoản, credential, chữ ký và chính sách MFA | Thẻ kiểm tra PIN, ký challenge. |
+SELECT AID `F04B4D4149445001` trước phiên; lệnh nghiệp vụ dùng CLA80, P1=P2=0. Cấu trúc: `CLA INS P1 P2 [Lc Data] [Le]`; phản hồi: `Data SW1 SW2`.
 
-UI ẩn nút không phải kiểm soát quyền hoàn chỉnh của agent. Agent hiện gọi `AgentBackend.view()` tới BE để xác nhận quyền/quan hệ sở hữu trước khi đọc, ghi hoặc reset; lớp `VirtualCardInventory.resolve()` thực thi quyền trên thẻ được chọn. Nạp hồ sơ/ảnh cần `card.manage` và PUK; đọc thẻ tuân theo quyền sở hữu hoặc `card.inventory.read`. Xem bảng phân quyền cập nhật trong tài liệu ảnh.
+| INS hex | Chức năng | Điều kiện |
+|---|---|---|
+| 10 / 20 / 21 | Card ID / modulus / exponent RSA | Đã SELECT |
+| 40 / 42 | Xác thực / đổi PIN | 42 cần PIN đã xác thực |
+| 44 / 46 / 48 | Xác thực PUK / phục hồi PIN / đổi PUK | 46/48 cần PUK đã xác thực |
+| 30 | Ký challenge | PIN đã xác thực |
+| 50 | Reset và sinh lại danh tính | PUK hợp lệ; Agent yêu cầu BE đã thu hồi |
+| 52 / 54 | Ghi hồ sơ nhỏ / đọc hồ sơ | Ghi cần PUK; đọc cần vault đã mở bằng PIN/PUK, API đọc yêu cầu PIN |
+| 60 / 62 / 64 / 66 / 68 | INFO / BEGIN / WRITE / COMMIT / READ gói ảnh | BEGIN cần PUK; WRITE nối tiếp đúng offset; READ cần vault mở |
+| 56 / 58 | Phiên bản vault / đóng phiên | 58 xóa khóa rõ và trạng thái xác thực |
 
-## 16. Kiểm soát demo và tìm lỗi theo tầng
+SW chính: `9000` thành công; `63Cx` sai PIN/PUK, còn x lượt; `6982` chưa xác thực; `6984` dữ liệu/vault không hợp lệ; `6985` trạng thái truyền không hợp lệ; `6A84` thiếu bộ nhớ; `6A82` thiếu applet; `6D00` lệnh chưa hỗ trợ. `CardOperationException.fromStatusWord` đổi SW thành mã lỗi HTTP/UI, không tự retry VERIFY.
 
-### 16.1 Trình tự demo với MOCK
+## 8. Quyền, toast và vận hành
 
-1. Chạy BE/FE/MySQL và agent với `agent.transport=MOCK`.
-2. Kiểm tra `/health`: agent UP, mode MOCK, có thẻ.
-3. Đọc thẻ: có Card ID, public key và fingerprint.
-4. Nạp hồ sơ bằng PUK; đọc lại và đối chiếu.
-5. Gán cho tài khoản chưa có thẻ ACTIVE; phân biệt thành công ở BE với thành công ghi hồ sơ.
-6. Đăng xuất, đăng nhập bằng thẻ/PIN; hoàn thành MFA nếu chính sách yêu cầu.
-7. Đổi PIN; PIN cũ phải thất bại, PIN mới ký được. Không nhập sai liên tiếp đến khóa nếu không chủ đích kiểm thử ca khóa.
-8. Thử cấp thêm thẻ cho cùng tài khoản: BE phải từ chối.
-9. Cấp lại bằng luồng reset: Card ID/fingerprint đổi, BE chỉ còn một thẻ ACTIVE, thẻ cũ giữ trong lịch sử.
-10. Thu hồi credential và xác nhận thẻ bị từ chối đăng nhập.
+`Agent.handleLocked`: Host/Origin → đúng route/method/header → BE `agent-view` → kiểm tra chủ thẻ/quyền → APDU. Hồ sơ trên thẻ không tự cấp quyền. Quản lý danh sách và ghi thẻ là quyền khác nhau; biết PUK không thay thế quyền quản trị.
 
-### 16.2 Điểm đặt breakpoint
+`ApiError`/`AgentError` → `formatError` + `errors.json` → `App.run` → `Notification`. Lỗi hiện trên dialog nếu đang mở; nút nạp bị khóa khi đang xử lý. PIN/PUK sai có số lượt còn lại; mất phản hồi đổi khóa/reset có cảnh báo kết quả chưa xác định; không dùng raw exception làm toast.
 
-| Hiện tượng | Bắt đầu đọc/debug |
-|---|---|
-| Không gọi được agent | HTTP client `request()`, `run.ps1`, port `18787`, `handleRequest()`. |
-| Có agent nhưng không có thẻ | `handleHealth()` → transport `isCardPresent()`; kiểm tra mode và cổng `9025` nếu Oracle. |
-| Có thẻ nhưng SELECT lỗi | `CardClient.selectApplet()`, `card.appletAid`, applet đã cài. |
-| PUK sai hoặc bị khóa | `handleVerifyAdminPuk()` hoặc `IdentityApplet.process`, `case 44`; xem số lần còn lại. |
-| Nạp/đọc hồ sơ sai | `encodeProfilePayload()`, `handleWriteProfile()`, `handleReadProfile()`, applet `52`/`54`; phân biệt giới hạn byte UTF-8 với số ký tự. |
-| Gán thẻ bị từ chối | `AccountService.enroll()`, `hasActiveSmartCard()`, `requireUnusedCard()`, mã lỗi của BE. |
-| Chữ ký không hợp lệ | `cardSignIn()` → `signChallenge()` → `handleSign()`/applet `30` → `AuthService.verify()`; đối chiếu payload gốc và public key đăng ký. |
-| Reset xong nhưng BE chưa nhận | `pendingReprovision`, `retryReprovision()`, `doReprovision()`, `reprovision()`; giữ nguyên thẻ vừa reset. |
-| Oracle báo không hỗ trợ reset | Kiểm tra CAP đang cài có phải bản đã hỗ trợ `0x50`/portrait hay không; không đổi sang lỗi PIN/PUK để xử lý. |
-| Build BE xong vẫn còn hành vi cũ | Xác nhận container đã được recreate từ image mới và Flyway áp dụng V10. |
-
-### 16.3 Kiểm thử tham chiếu
-
-- [SmartCardAssignmentTest.java](../SmartCard-BE/src/test/java/vn/kma/idp/SmartCardAssignmentTest.java): cấp trùng, thay thẻ không có mã cũ, bảo vệ chủ thẻ khác, giữ lịch sử/thu hồi phiên, ràng buộc DB và cấp đồng thời.
-- [IntegrationChecks.java](../SmartCard-BE/src/test/java/vn/kma/idp/IntegrationChecks.java): đăng nhập, challenge, replay, hết hạn, thu hồi và cấp lại.
-- [test.ps1 của agent](../kma-card-agent/test.ps1): kiểm tra giao thức/vòng đời MOCK trong mã kiểm thử agent.
-- [localCardAgent.test.js](../SmartCard-FE/tests/localCardAgent.test.js): kiểm tra transport và dữ liệu trả về của local bridge.
-
-Các kiểm thử H2/MOCK không chứng minh CAP đã chạy thành công trên Oracle hay thẻ thật. Xác minh transport nào phải thực hiện trên đúng transport đó.
+Build/chạy, nâng CAP và thuật toán chi tiết: [PIN_PUK_ORACLE_LIFECYCLE.md](PIN_PUK_ORACLE_LIFECYCLE.md). Kết quả lượt1.096 ca và soát toast: [TOAST_FLOW_REVIEW.md](TOAST_FLOW_REVIEW.md). Chưa xác nhận native Oracle do lỗi `Illegal System DLL Relocation`; MOCK và runtime thay thế không thay thế kiểm thử Oracle/chip thật.

@@ -14,23 +14,13 @@ import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
 /**
- * Bộ giả lập Applet KMA Identity v1.1 chạy ngay trong RAM (chế độ agent.transport=MOCK).
- * Thực thi đầy đủ contract APDU v1 + mở rộng v1.1:
- * - AID: F04B4D4149445001
- * - INS 10 (Card ID 16B), INS 20 (RSA-2048 Modulus 256B), INS 21 (Exponent)
- * - INS 40 (VERIFY User PIN, ASCII '0'-'9', 5 lần thử -> 63Cx -> 6983)
- * - INS 30 (SHA256withRSA trên 32..100 byte, reset User PIN sau khi ký)
- * - INS 42 (CHANGE User PIN 6..12 chữ số, reset User PIN sau khi đổi)
- * - INS 44 (VERIFY Admin PUK, mặc định "99999999", 8..16 ký tự ASCII in được, 5 lần thử)
- * - INS 50 (RESET & RE-KEY: yêu cầu Admin PUK, xóa profile cũ, sinh Card ID + RSA-2048 mới, đặt PIN khởi tạo)
- * - INS 52 (WRITE PROFILE: yêu cầu Admin PUK, ghi tối đa 240 byte UTF-8)
- * - INS 54 (READ PROFILE: đọc metadata cơ bản đã nạp trên thẻ)
+ * Software card implementing the v2 PIN/PUK vault and profile APDU contract.
+ * Persistent MOCK snapshots store wrapped data keys, retry counters and the
+ * card's software RSA identity. Plaintext session keys are cleared on CLOSE.
  */
 public final class InMemorySimulatorTransport implements CardTransport {
 
-    private static final byte[] APPLET_AID = new byte[] {
-            (byte) 0xF0, 0x4B, 0x4D, 0x41, 0x49, 0x44, 0x50, 0x01
-    };
+    private static final byte[] APPLET_AID = new byte[] { (byte) 0xF0, 0x4B, 0x4D, 0x41, 0x49, 0x44, 0x50, 0x01 };
     private static final int MAX_PIN_TRIES = 5;
     private static final int MAX_PUK_TRIES = 5;
     private static final int MAX_PROFILE_BYTES = 240;
@@ -40,22 +30,21 @@ public final class InMemorySimulatorTransport implements CardTransport {
     private RSAPublicKey publicKey;
     private RSAPrivateKey privateKey;
 
-    private byte[] pin = "123456".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] INITIAL_PIN = "123456".getBytes(StandardCharsets.US_ASCII);
     private int triesRemaining = MAX_PIN_TRIES;
     private boolean pinValidated = false;
 
-    private final byte[] adminPuk = "99999999".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] INITIAL_PUK = "99999999".getBytes(StandardCharsets.US_ASCII);
     private int adminTriesRemaining = MAX_PUK_TRIES;
     private boolean adminValidated = false;
 
     private final MockPortraitStore portraits = new MockPortraitStore();
     private byte[] userProfile = new byte[0];
-    private final byte[] profileKey = new byte[16];
+    private final PinKeyVault vault = new PinKeyVault(INITIAL_PIN, INITIAL_PUK);
     private byte[] profileIv = new byte[16];
     private boolean appletSelected = false;
 
     public InMemorySimulatorTransport() {
-        random.nextBytes(profileKey);
         regenerateIdentityAndKeys();
     }
 
@@ -88,6 +77,7 @@ public final class InMemorySimulatorTransport implements CardTransport {
 
     @Override
     public void connect() {
+        vault.close();
         this.appletSelected = false;
         this.pinValidated = false;
         this.adminValidated = false;
@@ -96,20 +86,28 @@ public final class InMemorySimulatorTransport implements CardTransport {
     @Override
     public void disconnect() {
         portraits.disconnect();
+        vault.close();
         this.appletSelected = false;
         this.pinValidated = false;
         this.adminValidated = false;
     }
 
     java.nio.file.Path backingFile;
+
     @Override
     public synchronized byte[] transmit(byte[] apdu) throws CardOperationException {
-        byte[] result=transmitInternal(apdu);
-        if(backingFile!=null&&apdu!=null&&apdu.length>1&&java.util.Set.of(0x40,0x42,0x44,0x50,0x52,0x66).contains(apdu[1]&255)){
-            try{MockPersistence.save(this);}catch(Exception e){throw new CardOperationException("MOCK_STORAGE_FAILED",503,"Không lưu được trạng thái thẻ MOCK.");}
+        byte[] result = transmitInternal(apdu);
+        if (backingFile != null && apdu != null && apdu.length > 1
+                && java.util.Set.of(0x40, 0x42, 0x44, 0x46, 0x48, 0x50, 0x52, 0x66).contains(apdu[1] & 255)) {
+            try {
+                MockPersistence.save(this);
+            } catch (Exception e) {
+                throw new CardOperationException("MOCK_STORAGE_FAILED", 503, "Không lưu được trạng thái thẻ MOCK.");
+            }
         }
         return result;
     }
+
     private byte[] transmitInternal(byte[] apdu) throws CardOperationException {
         if (apdu == null || apdu.length < 4) {
             return sw(0x6700);
@@ -139,6 +137,7 @@ public final class InMemorySimulatorTransport implements CardTransport {
                 return sw(0x6A82);
             }
             portraits.disconnect();
+            vault.close();
             this.appletSelected = true;
             this.pinValidated = false;
             this.adminValidated = false;
@@ -155,26 +154,42 @@ public final class InMemorySimulatorTransport implements CardTransport {
             return sw(0x6A86);
         }
 
-        if(ins>=0x60&&ins<=0x68&&(ins&1)==0){
-            if(ins==0x62&&!adminValidated)return sw(0x6982);
+        if (ins == 0x58) {
+            vault.close();
+            portraits.disconnect();
+            pinValidated = false;
+            adminValidated = false;
+            return sw(0x9000);
+        }
+        if (ins >= 0x60 && ins <= 0x68 && (ins & 1) == 0) {
+            if (ins == 0x62 && !adminValidated)
+                return sw(0x6982);
+            if (ins != 0x60 && !vault.isUnlocked())
+                return sw(0x6982);
             try {
-                byte[] result=portraits.command(ins,extractData(apdu),profileKey);
-                if(ins==0x62)adminValidated=false;
+                byte[] result = portraits.command(ins, extractData(apdu), ins == 0x60 ? null : vault.key());
+                if (ins == 0x62)
+                    adminValidated = false;
                 return withOk(result);
-            }catch(Exception e){return sw(0x6A80);}
+            } catch (Exception e) {
+                return sw(0x6A80);
+            }
         }
         return switch (ins) {
-            case 0x10 -> withOk(cardId);
-            case 0x20 -> withOk(toUnsignedFixedLength(publicKey.getModulus(), 256));
-            case 0x21 -> withOk(toUnsignedMinimal(publicKey.getPublicExponent()));
-            case 0x40 -> handleVerifyPin(extractData(apdu));
-            case 0x30 -> handleSign(extractData(apdu));
-            case 0x42 -> handleChangePin(extractData(apdu));
-            case 0x44 -> handleVerifyAdminPuk(extractData(apdu));
-            case 0x50 -> handleResetAndRekey(extractData(apdu));
-            case 0x52 -> handleWriteProfile(extractData(apdu));
-            case 0x54 -> handleReadProfile();
-            default -> sw(0x6D00);
+        case 0x10 -> withOk(cardId);
+        case 0x20 -> withOk(toUnsignedFixedLength(publicKey.getModulus(), 256));
+        case 0x21 -> withOk(toUnsignedMinimal(publicKey.getPublicExponent()));
+        case 0x40 -> handleVerifyPin(extractData(apdu));
+        case 0x30 -> handleSign(extractData(apdu));
+        case 0x42 -> handleChangePin(extractData(apdu));
+        case 0x46 -> handleRecoverPin(extractData(apdu));
+        case 0x48 -> handleChangePuk(extractData(apdu));
+        case 0x56 -> withOk(new byte[] { 2 });
+        case 0x44 -> handleVerifyAdminPuk(extractData(apdu));
+        case 0x50 -> handleResetAndRekey(extractData(apdu));
+        case 0x52 -> handleWriteProfile(extractData(apdu));
+        case 0x54 -> handleReadProfile();
+        default -> sw(0x6D00);
         };
     }
 
@@ -189,7 +204,7 @@ public final class InMemorySimulatorTransport implements CardTransport {
         if (!isAsciiDigits(input)) {
             return sw(0x6A80);
         }
-        if (Arrays.equals(pin, input)) {
+        if (vault.unlock(input, false)) {
             triesRemaining = MAX_PIN_TRIES;
             pinValidated = true;
             return sw(0x9000);
@@ -213,7 +228,7 @@ public final class InMemorySimulatorTransport implements CardTransport {
         if (!isAsciiPrintable(input)) {
             return sw(0x6A80);
         }
-        if (Arrays.equals(adminPuk, input)) {
+        if (vault.unlock(input, true)) {
             adminTriesRemaining = MAX_PUK_TRIES;
             adminValidated = true;
             return sw(0x9000);
@@ -243,6 +258,7 @@ public final class InMemorySimulatorTransport implements CardTransport {
             return sw(0x6F00);
         } finally {
             pinValidated = false;
+            vault.close();
         }
     }
 
@@ -257,45 +273,93 @@ public final class InMemorySimulatorTransport implements CardTransport {
             if (!isAsciiDigits(newPin)) {
                 return sw(0x6A80);
             }
-            Arrays.fill(this.pin, (byte) 0);
-            this.pin = Arrays.copyOf(newPin, newPin.length);
+            vault.changePin(newPin);
             this.triesRemaining = MAX_PIN_TRIES;
             return sw(0x9000);
         } finally {
             pinValidated = false;
+            vault.close();
         }
     }
 
-    private byte[] handleResetAndRekey(byte[] initialPin) {
-        if (!adminValidated) {
+    private byte[] handleRecoverPin(byte[] newPin) {
+        if (!adminValidated)
             return sw(0x6982);
-        }
         try {
-            if (initialPin == null || initialPin.length < 6 || initialPin.length > 12) {
+            if (newPin == null || newPin.length < 6 || newPin.length > 12)
                 return sw(0x6700);
-            }
-            if (!isAsciiDigits(initialPin)) {
+            if (!isAsciiDigits(newPin))
                 return sw(0x6A80);
-            }
-            // Xóa sạch profile cũ và tạo mới hoàn toàn Card ID + khóa RSA-2048
-            Arrays.fill(this.userProfile, (byte) 0);
-            this.userProfile = new byte[0];
-            random.nextBytes(profileKey);
-            portraits.clear();
-            regenerateIdentityAndKeys();
-
-            Arrays.fill(this.pin, (byte) 0);
-            this.pin = Arrays.copyOf(initialPin, initialPin.length);
-            this.triesRemaining = MAX_PIN_TRIES;
-            this.pinValidated = false;
+            vault.changePin(newPin);
+            triesRemaining = MAX_PIN_TRIES;
+            pinValidated = false;
             return sw(0x9000);
         } finally {
             adminValidated = false;
+            vault.close();
+        }
+    }
+
+    private byte[] handleChangePuk(byte[] newPuk) {
+        if (!adminValidated)
+            return sw(0x6982);
+        try {
+            if (newPuk == null || newPuk.length < 8 || newPuk.length > 16)
+                return sw(0x6700);
+            if (!isAsciiPrintable(newPuk))
+                return sw(0x6A80);
+            vault.changePuk(newPuk);
+            adminTriesRemaining = MAX_PUK_TRIES;
+            return sw(0x9000);
+        } finally {
+            adminValidated = false;
+            vault.close();
+        }
+    }
+
+    private byte[] handleResetAndRekey(byte[] data) {
+        if (!adminValidated)
+            return sw(0x6982);
+        try {
+            if (data == null || data.length < 16)
+                return sw(0x6700);
+            int pinLength = data[0] & 255;
+            if (pinLength < 6 || pinLength > 12 || pinLength + 2 >= data.length)
+                return sw(0x6700);
+            int pukOffset = pinLength + 2;
+            int pukLength = data[pukOffset - 1] & 255;
+            if (pukLength < 8 || pukLength > 16 || pukOffset + pukLength != data.length)
+                return sw(0x6700);
+            byte[] newPin = Arrays.copyOfRange(data, 1, 1 + pinLength);
+            byte[] newPuk = Arrays.copyOfRange(data, pukOffset, data.length);
+            byte[] key = new byte[16];
+            try {
+                if (!isAsciiDigits(newPin) || !isAsciiPrintable(newPuk))
+                    return sw(0x6A80);
+                random.nextBytes(key);
+                vault.initialize(key, newPin, newPuk);
+                Arrays.fill(userProfile, (byte) 0);
+                userProfile = new byte[0];
+                portraits.clear();
+                regenerateIdentityAndKeys();
+                triesRemaining = MAX_PIN_TRIES;
+                adminTriesRemaining = MAX_PUK_TRIES;
+                pinValidated = false;
+                return sw(0x9000);
+            } finally {
+                Arrays.fill(key, (byte) 0);
+                Arrays.fill(newPin, (byte) 0);
+                Arrays.fill(newPuk, (byte) 0);
+            }
+        } finally {
+            adminValidated = false;
+            vault.close();
         }
     }
 
     private byte[] handleWriteProfile(byte[] profileData) {
-        if(portraits.length()>0)return sw(0x6985);
+        if (portraits.length() > 0)
+            return sw(0x6985);
         if (!adminValidated) {
             return sw(0x6982);
         }
@@ -306,7 +370,7 @@ public final class InMemorySimulatorTransport implements CardTransport {
             byte[] iv = new byte[16];
             random.nextBytes(iv);
             Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
-            cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(profileKey, "AES"), new IvParameterSpec(iv));
+            cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(vault.key(), "AES"), new IvParameterSpec(iv));
             byte[] encrypted = cipher.doFinal(profileData);
             Arrays.fill(this.userProfile, (byte) 0);
             this.profileIv = iv;
@@ -320,14 +384,21 @@ public final class InMemorySimulatorTransport implements CardTransport {
     }
 
     private byte[] handleReadProfile() {
-        if(portraits.length()>0){
-            try{byte[] bundle=portraits.plain(profileKey);return withOk(Arrays.copyOfRange(bundle,2,2+PortraitData.u16(bundle,0)));}
-            catch(Exception e){return sw(0x6F00);}
+        if (!vault.isUnlocked())
+            return sw(0x6982);
+        if (portraits.length() > 0) {
+            try {
+                byte[] bundle = portraits.plain(vault.key());
+                return withOk(Arrays.copyOfRange(bundle, 2, 2 + PortraitData.u16(bundle, 0)));
+            } catch (Exception e) {
+                return sw(0x6F00);
+            }
         }
-        if (userProfile.length == 0) return withOk(userProfile);
+        if (userProfile.length == 0)
+            return withOk(userProfile);
         try {
             Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
-            cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(profileKey, "AES"), new IvParameterSpec(profileIv));
+            cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(vault.key(), "AES"), new IvParameterSpec(profileIv));
             return withOk(cipher.doFinal(userProfile));
         } catch (Exception e) {
             return sw(0x6F00);
@@ -335,20 +406,62 @@ public final class InMemorySimulatorTransport implements CardTransport {
     }
 
     void writeState(java.io.DataOutput out) throws Exception {
-        out.writeInt(1);writeBytes(out,cardId);writeBytes(out,publicKey.getEncoded());writeBytes(out,privateKey.getEncoded());writeBytes(out,pin);out.writeInt(triesRemaining);out.writeInt(adminTriesRemaining);
-        writeBytes(out,userProfile);writeBytes(out,profileKey);writeBytes(out,profileIv);portraits.writeState(out);
+        out.writeInt(2);
+        writeBytes(out, cardId);
+        writeBytes(out, publicKey.getEncoded());
+        writeBytes(out, privateKey.getEncoded());
+        out.writeInt(triesRemaining);
+        out.writeInt(adminTriesRemaining);
+        writeBytes(out, userProfile);
+        vault.writeState(out);
+        writeBytes(out, profileIv);
+        portraits.writeState(out);
     }
+
     void readState(java.io.DataInput in) throws Exception {
-        if(in.readInt()!=1)throw new java.io.IOException("Unknown snapshot");
-        cardId=readBytes(in,16);var factory=java.security.KeyFactory.getInstance("RSA");
-        publicKey=(RSAPublicKey)factory.generatePublic(new java.security.spec.X509EncodedKeySpec(readBytes(in,1024)));
-        privateKey=(RSAPrivateKey)factory.generatePrivate(new java.security.spec.PKCS8EncodedKeySpec(readBytes(in,4096)));
-        pin=readBytes(in,12);triesRemaining=in.readInt();adminTriesRemaining=in.readInt();
-        userProfile=readBytes(in,256);byte[] key=readBytes(in,16);if(key.length!=16)throw new java.io.IOException();System.arraycopy(key,0,profileKey,0,16);profileIv=readBytes(in,16);portraits.readState(in);disconnect();
+        int version = in.readInt();
+        if (version != 1 && version != 2)
+            throw new java.io.IOException("Unknown snapshot version");
+        cardId = readBytes(in, 16);
+        var factory = java.security.KeyFactory.getInstance("RSA");
+        publicKey = (RSAPublicKey) factory
+                .generatePublic(new java.security.spec.X509EncodedKeySpec(readBytes(in, 1024)));
+        privateKey = (RSAPrivateKey) factory
+                .generatePrivate(new java.security.spec.PKCS8EncodedKeySpec(readBytes(in, 4096)));
+        byte[] legacyPin = version == 1 ? readBytes(in, 12) : null;
+        triesRemaining = in.readInt();
+        adminTriesRemaining = in.readInt();
+        userProfile = readBytes(in, 256);
+        if (version == 1) {
+            byte[] legacyKey = readBytes(in, 16);
+            if (legacyKey.length != 16)
+                throw new java.io.IOException("Invalid legacy AES key length");
+            try {
+                vault.initialize(legacyKey, legacyPin, INITIAL_PUK);
+            } finally {
+                Arrays.fill(legacyKey, (byte) 0);
+                Arrays.fill(legacyPin, (byte) 0);
+            }
+        } else
+            vault.readState(in);
+        profileIv = readBytes(in, 16);
+        portraits.readState(in);
+        disconnect();
     }
-    static void writeBytes(java.io.DataOutput out,byte[] value) throws java.io.IOException {out.writeInt(value.length);out.write(value);}
-    static byte[] readBytes(java.io.DataInput in,int max) throws java.io.IOException {int size=in.readInt();if(size<0||size>max)throw new java.io.IOException("Snapshot bounds");byte[] data=new byte[size];in.readFully(data);return data;}
-    void deleteState() throws java.io.IOException {if(backingFile!=null)java.nio.file.Files.deleteIfExists(backingFile);}
+
+    static void writeBytes(java.io.DataOutput out, byte[] value) throws java.io.IOException {
+        out.writeInt(value.length);
+        out.write(value);
+    }
+
+    static byte[] readBytes(java.io.DataInput in, int max) throws java.io.IOException {
+        int size = in.readInt();
+        if (size < 0 || size > max)
+            throw new java.io.IOException("Snapshot bounds");
+        byte[] data = new byte[size];
+        in.readFully(data);
+        return data;
+    }
 
     private static byte[] extractData(byte[] apdu) {
         if (apdu.length < 5) {
