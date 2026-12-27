@@ -25,11 +25,12 @@ public final class IntegrationChecks {
     private vn.kma.idp.auth.service.AuthService authentication;
     private vn.kma.idp.auth.service.MfaService mfa;
     public static void main(String[] args)throws Exception {
-        NetworkIsolation.install();
+        if (VerificationDatabase.mysql()) NetworkIsolation.installMySqlOnly(); else NetworkIsolation.install();
         try(var context=new AnnotationConfigWebApplicationContext()) {
             context.setServletContext(new MockServletContext());
             context.getEnvironment().setActiveProfiles("test");
             new ConfigDataApplicationContextInitializer().initialize(context);
+            VerificationDatabase.configure(context,"business");
             context.register(IdpApplication.class);
             context.refresh();
             context.getBean(ApplicationRunner.class).run(new DefaultApplicationArguments(new String[0]));
@@ -59,7 +60,7 @@ public final class IntegrationChecks {
         var path=java.nio.file.Path.of("backend/target/test-results.json");
         if(!java.nio.file.Files.isDirectory(java.nio.file.Path.of("backend")))path=java.nio.file.Path.of("target/test-results.json");
         java.nio.file.Files.createDirectories(path.toAbsolutePath().getParent());
-        json.writerWithDefaultPrettyPrinter().writeValue(path.toFile(),Map.of("recordedAt",java.time.Instant.now().toString(),"mode",System.getProperty("idp.verification-mode","maven"),"database","H2 in memory","transport","MockMvc + real Spring Security filters","totalChecks",checks,"cases",results,"allRecordedCasesPassed",results.stream().allMatch(r->Boolean.TRUE.equals(r.get("passed")))));
+        json.writerWithDefaultPrettyPrinter().writeValue(path.toFile(),Map.of("recordedAt",java.time.Instant.now().toString(),"mode",System.getProperty("idp.verification-mode","maven"),"database",VerificationDatabase.label(),"transport","MockMvc + real Spring Security filters","totalChecks",checks,"cases",results,"allRecordedCasesPassed",results.stream().allMatch(r->Boolean.TRUE.equals(r.get("passed")))));
     }
     private void run(Database db)throws Exception {
         request("GET","/api/v1/status",null,null,200);

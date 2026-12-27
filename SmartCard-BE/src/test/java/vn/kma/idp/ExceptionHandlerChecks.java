@@ -46,6 +46,9 @@ public final class ExceptionHandlerChecks {
             check("405 retains the allowed HTTP method",method.getHeader("Allow")!=null&&method.getHeader("Allow").contains("POST"));
             request("GET","/probe/known",null,null,423,"ACCOUNT_LOCKED");
             request("GET","/probe/conflict",null,null,409,"RESOURCE_CONFLICT");
+            request("GET","/probe/mysql-check",null,null,409,"RESOURCE_CONFLICT");
+            request("GET","/probe/mysql-unknown",null,null,500,"INTERNAL_ERROR");
+            request("GET","/probe/mysql-wrong-state",null,null,500,"INTERNAL_ERROR");
             request("GET","/probe/concurrent",null,null,409,"CONCURRENT_UPDATE");
             request("GET","/probe/unavailable",null,null,503,"SERVICE_UNAVAILABLE");
             request("GET","/probe/server",null,null,500,"INTERNAL_ERROR");
@@ -99,6 +102,9 @@ public final class ExceptionHandlerChecks {
         @GetMapping("/probe/header") public Object header(@RequestHeader("X-Required") String value){return Map.of("ok",true);}
         @GetMapping("/probe/known") public Object known(){throw new ApiException(423,"ACCOUNT_LOCKED");}
         @GetMapping("/probe/conflict") public Object conflict(){throw new org.springframework.dao.DataIntegrityViolationException(PRIVATE);}
+        @GetMapping("/probe/mysql-check") public Object mysqlCheck(){throw new org.springframework.jdbc.UncategorizedSQLException(PRIVATE,PRIVATE,new java.sql.SQLException(PRIVATE,"HY000",3819));}
+        @GetMapping("/probe/mysql-unknown") public Object mysqlUnknown(){throw new org.springframework.jdbc.UncategorizedSQLException(PRIVATE,PRIVATE,new java.sql.SQLException(PRIVATE,"HY000",9999));}
+        @GetMapping("/probe/mysql-wrong-state") public Object mysqlWrongState(){throw new org.springframework.jdbc.UncategorizedSQLException(PRIVATE,PRIVATE,new java.sql.SQLException(PRIVATE,"42000",3819));}
         @GetMapping("/probe/concurrent") public Object concurrent(){throw new org.springframework.dao.CannotAcquireLockException(PRIVATE);}
         @GetMapping("/probe/unavailable") public Object unavailable(){throw new org.springframework.dao.DataAccessResourceFailureException(PRIVATE);}
         @GetMapping("/probe/server") public Object server(){throw new IllegalStateException(PRIVATE);}

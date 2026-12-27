@@ -22,6 +22,8 @@ management:
       exposure:
         include: health
 app:
+  sso:
+    cookie-secure: ${SSO_COOKIE_SECURE:true}
   mfa:
     require-admin: ${APP_MFA_REQUIRE_ADMIN:true}
   webauthn:

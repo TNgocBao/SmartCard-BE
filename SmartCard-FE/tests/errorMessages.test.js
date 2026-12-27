@@ -22,3 +22,10 @@ test('password and PUK errors identify the precise failure', () => {
 test('unexpected server errors keep the request ID', () => {
   assert.match(formatError({ code: 'INTERNAL_ERROR', status: 500, requestId: 'trace' }), /Mã tra cứu: trace$/);
 });
+
+test('Oracle applet installation failure is distinct from snapshot switching failure', () => {
+  const message = formatError({ code: 'ORACLE_APPLET_INSTALL_FAILED', status: 503 });
+  assert.match(message, /Không cài được applet/);
+  assert.match(message, /file thẻ cũ được giữ nguyên/);
+  assert.notEqual(message, formatError({ code: 'ORACLE_SWITCH_FAILED', status: 503 }));
+});

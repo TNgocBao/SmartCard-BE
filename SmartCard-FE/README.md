@@ -51,7 +51,7 @@ Mở **http://127.0.0.1:5173**. Vite hỗ trợ cập nhật giao diện ngay kh
 - Phương thức xác thực cá nhân, QR TOTP và mã khôi phục hiển thị một lần.
 - Phiên đăng nhập, vai trò/quyền, chuẩn bị/xoay/thu hồi khóa ký và JWKS.
 - Dữ liệu hệ thống với biểu mẫu theo trường, phân trang và tìm kiếm trong trang hiện tại.
-- Hướng dẫn và hộp thư lab. Chức năng OIDC/SSO/consent và giao diện Passkey chưa hoàn thiện.
+- Hướng dẫn và hộp thư lab; đăng nhập Passkey, tích hợp OIDC/SSO cho ứng dụng nội bộ, quản trị client và xem/thu hồi consent. Chưa có màn hình hỏi consent tường minh cho bên thứ ba. Xem [triển khai SSO](../docs/SSO_IMPLEMENTATION.md).
 
 ## Cấu trúc
 

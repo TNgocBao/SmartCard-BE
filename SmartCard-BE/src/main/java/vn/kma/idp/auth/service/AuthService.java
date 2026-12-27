@@ -118,14 +118,16 @@ public class AuthService {
     }
     private Map<String,Object> issueSession(String accountId,String method) {
         assertActive(repository.findAccountForUpdate(accountId));
-        String refresh=opaque(),sid=Database.id();
+        String refresh=opaque(),sid=Database.id(),sso=opaque();
         String level=method.contains("+TOTP")||method.equals("WEBAUTHN_UV")?"AAL2":"AAL1";
-        repository.insert("idp_session",Map.of("id",sid,"account_id",accountId,"session_id_hash",hash(opaque()),"status","ACTIVE","authentication_level",level,"amr",method,"authenticated_at",Database.now(),"last_activity_at",Database.now(),"expires_at",Time.format(Instant.now().plusSeconds(28800))));
+        repository.insert("idp_session",Map.of("id",sid,"account_id",accountId,"session_id_hash",hash(sso),"status","ACTIVE","authentication_level",level,"amr",method,"authenticated_at",Database.now(),"last_activity_at",Database.now(),"expires_at",Time.format(Instant.now().plusSeconds(28800))));
         repository.insert("refresh_token",Map.of("account_id",accountId,"session_id",sid,"token_hash",hash(refresh),"family_id",Database.id(),"status","ACTIVE","issued_at",Database.now(),"expires_at",Time.format(Instant.now().plusSeconds(28800))));
         repository.recordAccountLogin(Database.now(),accountId);
         repository.insert("authentication_event",Map.of("account_id",accountId,"authentication_method",method,"event_type","LOGIN","result","SUCCESS","created_at",Database.now()));
         repository.audit(accountId,"auth.login","idp_session",sid,"SUCCESS");
-        return tokens(accountId,sid,refresh,method);
+        var issued=new LinkedHashMap<String,Object>(tokens(accountId,sid,refresh,method));
+        issued.put("ssoToken",sso);
+        return issued;
     }
     private Map<String,Object> tokens(String accountId,String sid,String refresh,String method) {
         var permissions=repository.findEffectiveGlobalPermissions(accountId,Database.now(),Database.now());
@@ -136,6 +138,7 @@ public class AuthService {
         var rows=repository.findRefreshToken(hash(raw));
         if(rows.isEmpty()) return Map.of("error","INVALID_REFRESH_TOKEN");
         var t=rows.getFirst();
+        if(t.get("application_id")!=null) return Map.of("error","INVALID_REFRESH_TOKEN");
         if(t.get("consumed_at")!=null) {
             repository.revokeTokenFamily(Database.now(),t.get("family_id"));
             revokeSession(t.get("session_id").toString());

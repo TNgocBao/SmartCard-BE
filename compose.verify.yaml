@@ -1,0 +1,47 @@
+# Disposable verification only. Does not load .env or mount application data.
+services:
+  database:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: kma_verify_bootstrap
+      MYSQL_USER: kma_verify
+      MYSQL_PASSWORD: verify-only-not-a-user-password
+      MYSQL_ROOT_PASSWORD: verify-only-root-password
+    tmpfs:
+      - /var/lib/mysql
+    volumes:
+      - ./deploy/verify/mysql-init.sql:/docker-entrypoint-initdb.d/10-verify.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p$${MYSQL_ROOT_PASSWORD} --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    networks: [verification]
+  checks:
+    build:
+      context: ./SmartCard-BE
+      dockerfile: Dockerfile.verify
+    environment:
+      VERIFY_MYSQL_ENABLED: isolated-docker
+      VERIFY_MYSQL_PASSWORD: verify-only-not-a-user-password
+      OTEL_SDK_DISABLED: "true"
+    volumes:
+      - ./target/mysql-verification:/verification/target
+    depends_on:
+      database:
+        condition: service_healthy
+      cards:
+        condition: service_completed_successfully
+    networks: [verification]
+  cards:
+    build:
+      context: ./kma-card-agent
+      dockerfile: Dockerfile.verify
+    environment:
+      KMA_MOCK_STORE: /verification/mock-store
+    volumes:
+      - ./target/mysql-verification:/evidence
+    network_mode: none
+networks:
+  verification:
+    driver: bridge

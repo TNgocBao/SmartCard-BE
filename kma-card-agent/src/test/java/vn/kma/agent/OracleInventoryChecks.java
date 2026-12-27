@@ -18,10 +18,13 @@ public final class OracleInventoryChecks {
         InMemorySimulatorTransport loaded;
         String activeSlot;
         boolean failSave;
+        boolean failInstall;
         int saves;
 
         public void load(String slot, boolean fresh) throws CardOperationException {
             require(activeSlot == null, "previous card must be saved before another load");
+            if (fresh && failInstall)
+                throw new CardOperationException("ORACLE_APPLET_INSTALL_FAILED", 503, "Injected CAP install failure");
             loaded = new InMemorySimulatorTransport();
             if (!fresh) {
                 try {
@@ -147,6 +150,24 @@ public final class OracleInventoryChecks {
                     "recovered issue remains blank and unassigned");
             require(!Files.exists(directory.resolve("reset.pending")),
                     "reset journal completed after snapshot and index commit");
+        }
+        var failedRuntime = new Runtime();
+        failedRuntime.failInstall = true;
+        var failedDirectory = Files.createTempDirectory("oracle-install-failure-");
+        try (var inventory = new OracleCardInventory(failedDirectory, new CardClient(failedRuntime), failedRuntime)) {
+            try {
+                inventory.synchronize(admin);
+                throw new AssertionError("failed installation was published");
+            } catch (CardOperationException expected) {
+                require("ORACLE_APPLET_INSTALL_FAILED".equals(expected.getErrorCode()), "installation error is precise");
+            }
+            try {
+                inventory.list(admin);
+                throw new AssertionError("failed inventory allowed reads");
+            } catch (CardOperationException expected) {
+                require("ORACLE_APPLET_INSTALL_FAILED".equals(expected.getErrorCode()), "latched error retains install cause");
+            }
+            require(!Files.exists(failedDirectory.resolve("inventory.properties")), "failed card is not indexed");
         }
         System.out.println("ORACLE INVENTORY COORDINATOR CHECKS PASSED (injected runtime; not Oracle execution)");
     }

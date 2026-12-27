@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Kênh giao dịch · Cổng dịch vụ KMA</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body data-page="workspace">
+    <header>
+      <a class="brand" href="/workspace"
+        ><span class="mark">K</span><span>KMA<span class="brand-sub">CỔNG DỊCH VỤ</span></span></a
+      >
+      <span class="badge">Kênh giao dịch</span>
+    </header>
+    <main class="workspace-main">
+      <div id="alert" class="alert" role="alert" hidden></div>
+      <div id="loading" class="panel">
+        <h1>Đang mở không gian của bạn…</h1>
+        <p>Đang xác minh phiên SmartCard.</p>
+      </div>
+      <section id="member" class="workspace-shell" hidden>
+        <aside class="workspace-nav" aria-label="Điều hướng cổng dịch vụ">
+          <span class="eyebrow">KHÔNG GIAN CỦA BẠN</span>
+          <a href="#overview">Tổng quan</a>
+          <a href="#profile">Thông tin tài khoản</a>
+          <div class="workspace-note">
+            <strong>Một lần đăng nhập</strong>
+            <p>Danh tính của bạn được xác thực tại SmartCard.</p>
+          </div>
+        </aside>
+        <div class="workspace-content">
+          <section id="overview" class="workspace-heading">
+            <span class="eyebrow">ĐÃ XÁC THỰC QUA SMARTCARD</span>
+            <h1 id="welcome"></h1>
+            <p>Bạn đã vào kênh giao dịch của Cổng dịch vụ KMA.</p>
+          </section>
+          <div class="workspace-grid">
+            <section class="workspace-card">
+              <span class="eyebrow">TRẠNG THÁI</span>
+              <h2>Sẵn sàng</h2>
+              <p>Phiên ứng dụng đã được xác minh với hệ thống đăng nhập tập trung.</p>
+            </section>
+            <section class="workspace-card">
+              <span class="eyebrow">PHƯƠNG THỨC KẾT NỐI</span>
+              <h2>SmartCard SSO</h2>
+              <p>Mật khẩu và PIN được xử lý tại SmartCard, không nhập tại cổng dịch vụ.</p>
+            </section>
+          </div>
+          <section id="profile" class="panel workspace-profile">
+            <span class="eyebrow">HỒ SƠ CỦA BẠN</span>
+            <h2>Thông tin tài khoản</h2>
+            <dl>
+              <dt>Tên đăng nhập</dt>
+              <dd id="username"></dd>
+              <dt>Email</dt>
+              <dd id="email"></dd>
+              <dt>Mã người dùng</dt>
+              <dd id="subject"></dd>
+            </dl>
+            <div class="actions">
+              <button id="logout" type="button">Đăng xuất ứng dụng</button
+              ><button id="logout-all" type="button" class="text-button">Đăng xuất SmartCard</button>
+            </div>
+            <p class="small">
+              Đăng xuất ứng dụng giữ phiên SmartCard. Đăng xuất SmartCard kết thúc phiên đăng nhập tập trung
+              hiện tại.
+            </p>
+          </section>
+        </div>
+      </section>
+      <button id="retry" class="text-button" type="button" hidden>Kiểm tra lại kết nối</button>
+    </main>
+    <footer><span>KMA · Cổng dịch vụ</span><span id="issuer">Đăng nhập tập trung SmartCard</span></footer>
+  </body>
+</html>

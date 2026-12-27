@@ -1,0 +1,21 @@
+# Opt-in HTTP localhost demo. Production must use HTTPS and Secure cookies.
+services:
+  backend:
+    environment:
+      IDP_ISSUER: http://localhost:8787
+      SSO_COOKIE_SECURE: "false"
+      WEBAUTHN_RP_ID: localhost
+      WEBAUTHN_ORIGIN: http://localhost:8787
+  sso-demo:
+    build:
+      context: ./sso-demo
+    environment:
+      IDP_ISSUER: http://localhost:8787
+      IDP_BACKCHANNEL_URL: http://backend:8080
+      OIDC_CLIENT_ID: sso-demo
+      DEMO_ORIGIN: http://localhost:3001
+    ports:
+      - "127.0.0.1:3001:3001"
+    depends_on:
+      - web
+    restart: unless-stopped

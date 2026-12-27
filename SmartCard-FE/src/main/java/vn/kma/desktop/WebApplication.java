@@ -47,12 +47,15 @@ public final class WebApplication {
             if (!allowedHosts.contains(Objects.toString(host,""))) { reply(x,403,Map.of("code","ACCESS_DENIED")); return; }
             if (origin != null && !allowedOrigins.contains(origin)) { reply(x,403,Map.of("code","ACCESS_DENIED")); return; }
             String path = x.getRequestURI().getPath();
+            boolean protocol = path.startsWith("/oauth2/");
+            boolean protocolForm = protocol && Objects.toString(x.getRequestHeaders().getFirst("Content-Type"), "").startsWith("application/x-www-form-urlencoded");
             if (!Set.of("GET","POST","PUT","PATCH","DELETE").contains(x.getRequestMethod())) { reply(x,405,Map.of("code","METHOD_NOT_ALLOWED")); return; }
-            if (!x.getRequestMethod().equals("GET") && (origin == null || !Objects.toString(x.getRequestHeaders().getFirst("Content-Type"), "").startsWith("application/json"))) { reply(x,403,Map.of("code","ACCESS_DENIED")); return; }
+            if (!x.getRequestMethod().equals("GET") && !protocolForm && (origin == null || !Objects.toString(x.getRequestHeaders().getFirst("Content-Type"), "").startsWith("application/json"))) { reply(x,403,Map.of("code","ACCESS_DENIED")); return; }
             x.getResponseHeaders().set("Cache-Control", "no-store");
             x.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
             x.getResponseHeaders().set("X-Frame-Options", "DENY");
-            if (path.startsWith("/api/") || path.equals("/oauth2/jwks")) { proxy(x); return; }
+            x.getResponseHeaders().set("Referrer-Policy", "no-referrer");
+            if (path.startsWith("/api/") || protocol || path.equals("/.well-known/openid-configuration")) { proxy(x); return; }
             if (path.startsWith("/bridge/")) { card(x,path); return; }
             if (!x.getRequestMethod().equals("GET")) { reply(x,405,Map.of("code","METHOD_NOT_ALLOWED")); return; }
             Path file = web.resolve(path.substring(1)).normalize();
@@ -77,14 +80,20 @@ public final class WebApplication {
     private static void proxy(HttpExchange x) throws Exception {
         // Fixed authority; never accept a target URL from the browser or follow redirects.
         URI target = URI.create(backend.toString()+x.getRequestURI().toASCIIString());
-        var request = HttpRequest.newBuilder(target).timeout(Duration.ofSeconds(25)).header("Accept","application/json").header("Content-Type","application/json");
+        var request = HttpRequest.newBuilder(target).timeout(Duration.ofSeconds(25)).header("Accept","application/json").header("Content-Type",Objects.toString(x.getRequestHeaders().getFirst("Content-Type"),"application/json"));
         String authorization = x.getRequestHeaders().getFirst("Authorization");
         if (authorization != null) request.header("Authorization",authorization);
+        String cookie=x.getRequestHeaders().getFirst("Cookie");
+        if (cookie!=null) request.header("Cookie",cookie);
         var response = HTTP.send(request.method(x.getRequestMethod(),HttpRequest.BodyPublishers.ofByteArray(body(x))).build(),HttpResponse.BodyHandlers.ofInputStream());
         byte[] bytes;
         try (var stream = response.body()) { bytes = stream.readNBytes(2097153); }
         if (bytes.length>2097152) { reply(x,502,Map.of("code","RESPONSE_TOO_LARGE")); return; }
-        x.getResponseHeaders().set("Content-Type","application/json; charset=utf-8");
+        x.getResponseHeaders().set("Content-Type",response.headers().firstValue("Content-Type").orElse("application/json; charset=utf-8"));
+        for(String name:List.of("Set-Cookie","Location","WWW-Authenticate","Retry-After")) {
+            if(name.equals("Location") && !x.getRequestURI().getPath().startsWith("/oauth2/")) continue;
+            for(String value:response.headers().allValues(name)) x.getResponseHeaders().add(name,value);
+        }
         if (bytes.length==0) x.sendResponseHeaders(response.statusCode(),-1);
         else { x.sendResponseHeaders(response.statusCode(),bytes.length); x.getResponseBody().write(bytes); }
     }

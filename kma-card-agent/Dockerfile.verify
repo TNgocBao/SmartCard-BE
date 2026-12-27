@@ -1,0 +1,6 @@
+FROM eclipse-temurin:25-jdk
+WORKDIR /verification
+COPY src ./src
+RUN mkdir classes && find src -name '*.java' > sources.txt \
+    && javac --release 21 -encoding UTF-8 -d classes @sources.txt
+CMD ["sh", "-c", "java -cp classes vn.kma.agent.KeyRecoveryChecks && java -cp classes vn.kma.agent.OracleInventoryChecks && java -cp classes vn.kma.agent.CardFlowChecks && java -cp classes vn.kma.agent.InventoryChecks && java -cp classes vn.kma.agent.PortraitChecks && java -cp classes vn.kma.agent.PortraitChecks write && java -cp classes vn.kma.agent.PortraitChecks read && java -cp classes vn.kma.agent.CardMatrixChecks /evidence/card-matrix.md 20261226"]

@@ -40,6 +40,9 @@ import { permissionDetails } from './permissionLabels.js';
 import PortraitPicker from './PortraitPicker.jsx';
 import './styles.css';
 import { Notification } from './Notification.jsx';
+import { authorizationReturn } from './sso.js';
+import { sessionForDisplay } from './sessions.js';
+import { missingCardBindings } from './cardBindings.js';
 
 const labels = {
   id: 'Mã định danh',
@@ -84,6 +87,7 @@ const labels = {
   ip_address: 'Địa chỉ IP',
   user_agent: 'Thiết bị',
   authenticated_at: 'Xác thực lúc',
+  amr: 'Phương thức xác thực',
   aal: 'Mức xác thực',
   role_id: 'Vai trò',
   account_id: 'Tài khoản',
@@ -93,13 +97,18 @@ const labels = {
   valid_from: 'Hiệu lực từ',
   valid_until: 'Hiệu lực đến',
   session_id: 'Phiên',
+  client_id: 'Mã ứng dụng',
+  client_name: 'Tên ứng dụng',
+  client_type: 'Loại ứng dụng',
+  granted_at: 'Cấp quyền lúc',
+  scopes: 'Thông tin được chia sẻ',
   last_seen_at: 'Hoạt động gần nhất',
 };
 const statuses = {
   FREE: 'Trống',
   UPGRADE_REQUIRED: 'Cần cập nhật applet',
   ASSIGNED: 'Đã cấp',
-  RETURNED: item.status === 'UPGRADE_REQUIRED' ? 'Cần cập nhật applet' : 'Chờ làm sạch',
+  RETURNED: 'Chờ làm sạch',
   ACTIVE: 'Đang hoạt động',
   LOCKED: 'Đã khóa',
   PENDING_ACTIVATION: 'Chờ kích hoạt',
@@ -108,6 +117,9 @@ const statuses = {
   NEXT: 'Sẵn sàng',
   RETIRED: 'Ngừng ký',
   INACTIVE: 'Ngừng hoạt động',
+  DISABLED: 'Vô hiệu hóa',
+  PUBLIC: 'Ứng dụng dùng PKCE',
+  CONFIDENTIAL: 'Ứng dụng có secret',
 };
 const credentialClasses = {
   PASSWORD: 'Mật khẩu',
@@ -125,6 +137,8 @@ const nav = [
   ['sessions', 'Phiên đăng nhập', Monitor],
   ['roles', 'Vai trò & quyền', Layers, 'role.read'],
   ['keys', 'Khóa ký', LockKeyhole, 'key.read'],
+  ['sso', 'Ứng dụng SSO', Layers, 'sso.client.read'],
+  ['consents', 'Ứng dụng của tôi', ShieldCheck],
   ['resources', 'Dữ liệu hệ thống', Database, 'idp.manage'],
   ['guide', 'Hướng dẫn', BookOpen],
 ];
@@ -485,6 +499,7 @@ function App() {
     [cardRecords, setCardRecords] = useState(null);
   const [virtualCards, setVirtualCards] = useState([]),
     [selectedCardId, setSelectedCardId] = useState('');
+  const [missingBindings, setMissingBindings] = useState([]);
   const active = useRef(false),
     loadId = useRef(0),
     noticeTimer = useRef(null);
@@ -655,7 +670,18 @@ function App() {
       setModal(null);
       setCard(null);
       toast('Đăng nhập thành công.');
-      if (result.oneTimeRecoveryCodes) secret('Lưu mã khôi phục', result.oneTimeRecoveryCodes);
+      const destination = authorizationReturn(window.location.search, window.location.origin);
+      if (result.oneTimeRecoveryCodes) {
+        if (destination)
+          show({
+            title: 'Lưu mã khôi phục trước khi tiếp tục',
+            secretText: JSON.stringify(result.oneTimeRecoveryCodes, null, 2),
+            description: 'Lưu các mã này ở nơi an toàn. Sau đó tiếp tục đăng nhập ứng dụng.',
+            button: 'Đã lưu, tiếp tục',
+            submit: async () => window.location.assign(destination),
+          });
+        else secret('Lưu mã khôi phục', result.oneTimeRecoveryCodes);
+      } else if (destination) window.location.assign(destination);
     } catch (e) {
       api.clear();
       throw e;
@@ -831,6 +857,8 @@ function App() {
     if (page === 'credentials') result = await api.call('GET', '/api/v1/me/credentials');
     if (page === 'roles') result = await api.call('GET', `/api/v1/roles?page=${pagination}&size=50`);
     if (page === 'keys') result = await api.call('GET', '/api/v1/signing-keys');
+    if (page === 'sso') result = await api.call('GET', '/api/v1/sso/clients');
+    if (page === 'consents') result = await api.call('GET', '/api/v1/me/consents');
     if (page === 'resources') {
       if (!catalog.length) {
         const c = await api.call('GET', '/api/v1/management/catalog');
@@ -842,7 +870,9 @@ function App() {
       );
     }
     if (result && id === loadId.current) {
-      setRows(result.data || []);
+      setRows(
+        page === 'sessions' ? (result.data || []).map((row) => sessionForDisplay(row)) : result.data || [],
+      );
       setTotal(result.totalElements);
     }
   }
@@ -852,6 +882,83 @@ function App() {
       loadId.current++;
     };
   }, [page, pagination, resource, me, transport]);
+  async function ssoClientForm(row) {
+    const existing = row ? await api.call('GET', `/api/v1/sso/clients/${endpoint(row.id)}`) : null;
+    show({
+      title: existing ? 'Cập nhật ứng dụng SSO' : 'Đăng ký ứng dụng SSO',
+      description:
+        'Chỉ đăng ký ứng dụng nội bộ tin cậy. Các thông tin trong phạm vi được chọn sẽ được chia sẻ khi người dùng đăng nhập ứng dụng.',
+      wide: true,
+      initial: existing
+        ? {
+            clientId: existing.client_id,
+            clientName: existing.client_name,
+            clientType: existing.client_type,
+            redirectUris: existing.redirectUris.join('\n'),
+            postLogoutRedirectUris: existing.postLogoutRedirectUris.join('\n'),
+            scopes: existing.scopes.join(' '),
+            status: existing.status,
+          }
+        : {
+            clientId: 'sso-demo',
+            clientName: 'Cổng dịch vụ KMA',
+            clientType: 'PUBLIC',
+            redirectUris: 'http://localhost:3001/auth/callback',
+            postLogoutRedirectUris: 'http://localhost:3001/auth/logged-out',
+            scopes: 'openid profile email offline_access',
+            status: 'ACTIVE',
+          },
+      fields: [
+        textField('clientId', 'Mã ứng dụng'),
+        textField('clientName', 'Tên ứng dụng'),
+        textField('clientType', 'Loại ứng dụng', {
+          options: [
+            { value: 'PUBLIC', label: 'Public — dùng PKCE' },
+            { value: 'CONFIDENTIAL', label: 'Confidential — có secret tại máy chủ' },
+          ],
+        }),
+        textField('redirectUris', 'Địa chỉ nhận kết quả đăng nhập — mỗi dòng một địa chỉ', {
+          type: 'textarea',
+        }),
+        textField('postLogoutRedirectUris', 'Địa chỉ sau đăng xuất — mỗi dòng một địa chỉ', {
+          type: 'textarea',
+          required: false,
+        }),
+        textField(
+          'scopes',
+          'Phạm vi: openid, profile, email, phone, offline_access — cách nhau bằng dấu cách',
+        ),
+        textField('status', 'Trạng thái', {
+          options: [
+            { value: 'ACTIVE', label: 'Hoạt động' },
+            { value: 'DISABLED', label: 'Vô hiệu hóa' },
+          ],
+        }),
+      ],
+      button: 'Lưu ứng dụng',
+      submit: async (values) => {
+        const list = (value) =>
+          (value || '')
+            .split(/\r?\n/)
+            .map((item) => item.trim())
+            .filter(Boolean);
+        const result = await api.call(
+          existing ? 'PATCH' : 'POST',
+          existing ? `/api/v1/sso/clients/${endpoint(existing.id)}` : '/api/v1/sso/clients',
+          {
+            ...values,
+            requirePkce: true,
+            scopes: values.scopes.trim().split(/\s+/),
+            redirectUris: list(values.redirectUris),
+            postLogoutRedirectUris: list(values.postLogoutRedirectUris),
+          },
+        );
+        await load();
+        if (result.clientSecret) secret('Lưu secret ứng dụng — chỉ hiển thị một lần', result.clientSecret);
+        else toast('Đã lưu cấu hình ứng dụng SSO.');
+      },
+    });
+  }
   async function accountForm() {
     show({
       title: 'Tạo tài khoản mới',
@@ -904,8 +1011,13 @@ function App() {
   }
   async function refreshVirtualCards() {
     if (transport !== 'SIMULATOR') return;
+    setMissingBindings([]);
     const result = await agent.cards();
     setVirtualCards(result.data);
+    if (allowed('card.inventory.read') && allowed('card.manage')) {
+      const view = await api.call('GET', '/api/v1/smart-cards/agent-view');
+      setMissingBindings(missingCardBindings(view, result.data));
+    }
     const selected =
       result.data.find((item) => item.cardIdentifier === selectedCardId) ||
       result.data.find((item) => item.status === 'FREE') ||
@@ -1440,6 +1552,8 @@ function App() {
     sessions: 'Kiểm tra các thiết bị và chủ động kết thúc phiên truy cập.',
     roles: 'Tổ chức vai trò và kiểm soát quyền trong hệ thống.',
     keys: 'Theo dõi và quản lý vòng đời khóa ký xác thực.',
+    sso: 'Kết nối ứng dụng nội bộ với đăng nhập tập trung SmartCard.',
+    consents: 'Xem và thu hồi quyền truy cập của các ứng dụng đã đăng nhập.',
     resources: 'Tra cứu và cập nhật các tài nguyên cấu hình nâng cao.',
     guide: 'Bắt đầu nhanh và thực hiện các quy trình thường dùng.',
   };
@@ -1886,6 +2000,27 @@ function App() {
                         )}
                       </section>
                     )}
+                    {transport === 'SIMULATOR' && allowed('card.manage') &&
+                      allowed('card.inventory.read') && missingBindings.length > 0 && (
+                      <section className="panel">
+                        <h2>Liên kết thẻ không còn trong kho Oracle</h2>
+                        <p className="muted">
+                          Các tài khoản này vẫn có thẻ đang hoạt động trong hệ thống, nhưng file thẻ
+                          không còn trong kho hiện tại. Gỡ liên kết để cấp thẻ mới; lịch sử vẫn được giữ.
+                        </p>
+                        <DataTable
+                          rows={missingBindings}
+                          columns={['username', 'cardIdentifier']}
+                          busy={busy}
+                          filter={false}
+                          actions={(item) => (
+                            <Btn disabled={busy} onClick={() => returnVirtualCard(item)}>
+                              Gỡ liên kết thẻ cũ
+                            </Btn>
+                          )}
+                        />
+                      </section>
+                    )}
                     <div className="stepper">
                       {['Kết nối đầu đọc', 'Đọc & đối chiếu thẻ', 'Gán tài khoản / đổi PIN'].map((s, i) => (
                         <div key={s} className={i === 0 || card ? 'done' : ''}>
@@ -2274,6 +2409,105 @@ function App() {
                     />
                   </>
                 )}
+                {page === 'sso' && (
+                  <>
+                    <div className="section-title">
+                      <h2>Ứng dụng đăng nhập tập trung</h2>
+                      {allowed('sso.client.manage') && (
+                        <Btn disabled={busy} onClick={() => run(() => ssoClientForm())} icon={Plus}>
+                          Đăng ký ứng dụng
+                        </Btn>
+                      )}
+                    </div>
+                    <DataTable
+                      rows={rows}
+                      busy={busy}
+                      columns={['client_name', 'client_id', 'client_type', 'status']}
+                      actions={(row) =>
+                        allowed('sso.client.manage') && (
+                          <>
+                            <Btn kind="text" disabled={busy} onClick={() => run(() => ssoClientForm(row))}>
+                              Cấu hình
+                            </Btn>
+                            {row.client_type === 'CONFIDENTIAL' && (
+                              <Btn
+                                kind="text"
+                                disabled={busy}
+                                onClick={() =>
+                                  confirm(
+                                    'Đổi secret ứng dụng',
+                                    'Secret cũ ngừng hiệu lực ngay. Cập nhật secret mới ở ứng dụng sau thao tác này.',
+                                    async () => {
+                                      const result = await api.call(
+                                        'POST',
+                                        `/api/v1/sso/clients/${endpoint(row.id)}/rotate-secret`,
+                                        {},
+                                      );
+                                      secret('Lưu secret mới — chỉ hiển thị một lần', result.clientSecret);
+                                    },
+                                  )
+                                }
+                              >
+                                Đổi secret
+                              </Btn>
+                            )}
+                            <Btn
+                              kind="text-danger"
+                              disabled={busy}
+                              onClick={() =>
+                                confirm(
+                                  'Vô hiệu hóa ứng dụng',
+                                  'Ứng dụng sẽ không thể đăng nhập hoặc làm mới token. Các quyền truy cập đã cấp sẽ bị thu hồi.',
+                                  async () => {
+                                    await api.call('DELETE', `/api/v1/sso/clients/${endpoint(row.id)}`);
+                                    await load();
+                                  },
+                                )
+                              }
+                            >
+                              Vô hiệu hóa
+                            </Btn>
+                          </>
+                        )
+                      }
+                    />
+                  </>
+                )}
+                {page === 'consents' && (
+                  <>
+                    <div className="section-title">
+                      <h2>Ứng dụng đã cấp quyền</h2>
+                    </div>
+                    <DataTable
+                      rows={rows}
+                      busy={busy}
+                      columns={['client_name', 'scopes', 'status', 'granted_at']}
+                      actions={(row) =>
+                        row.status === 'ACTIVE' && (
+                          <Btn
+                            kind="text-danger"
+                            disabled={busy}
+                            onClick={() =>
+                              confirm(
+                                'Thu hồi quyền ứng dụng',
+                                'Kết thúc quyền truy cập hiện tại của ứng dụng này. Không xóa tài khoản hoặc dữ liệu trên thẻ.',
+                                async () => {
+                                  await api.call(
+                                    'DELETE',
+                                    `/api/v1/me/consents/${endpoint(row.application_id)}`,
+                                  );
+                                  await load();
+                                },
+                              )
+                            }
+                          >
+                            Thu hồi quyền
+                          </Btn>
+                        )
+                      }
+                    />
+                  </>
+                )}
                 {page === 'roles' && (
                   <>
                     <div className="section-title">
@@ -2610,8 +2844,8 @@ function App() {
                     <div className="callout">
                       <strong>Phạm vi chức năng hiện tại</strong>
                       <p>
-                        Passkey hỗ trợ MFA/WebAuthn qua trình duyệt. Các luồng OIDC / SSO và consent vẫn cần
-                        được hoàn thiện riêng.
+                        Passkey hỗ trợ MFA/WebAuthn qua trình duyệt. Ứng dụng nội bộ có thể dùng OIDC/SSO; xem
+                        mục Ứng dụng SSO và Ứng dụng của tôi để quản lý kết nối và quyền truy cập.
                       </p>
                     </div>
                   </>

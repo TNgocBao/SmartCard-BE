@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Cổng dịch vụ KMA · Đăng nhập SmartCard</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body data-page="login">
+    <header>
+      <a class="brand" href="/"
+        ><span class="mark">K</span><span>KMA<span class="brand-sub">CỔNG DỊCH VỤ</span></span></a
+      ><span class="badge">Kết nối SmartCard</span>
+    </header>
+    <main>
+      <section class="intro">
+        <span class="eyebrow">MỘT DANH TÍNH · NHIỀU ỨNG DỤNG</span>
+        <h1>Dịch vụ của bạn.<br />Một lần đăng nhập.</h1>
+        <p>
+          Truy cập cổng dịch vụ bằng tài khoản SmartCard. Mật khẩu, thẻ thông minh và xác thực hai bước được
+          xử lý tại hệ thống đăng nhập tập trung.
+        </p>
+        <div class="benefits">
+          <div>
+            <span>01</span>
+            <p>Đăng nhập tại SmartCard</p>
+          </div>
+          <div>
+            <span>02</span>
+            <p>Xác thực theo chính sách tài khoản</p>
+          </div>
+          <div>
+            <span>03</span>
+            <p>Quay về cổng dịch vụ để tiếp tục</p>
+          </div>
+        </div>
+      </section>
+      <section class="panel" aria-live="polite">
+        <div class="panel-icon" aria-hidden="true">↗</div>
+        <div id="alert" class="alert" role="alert" hidden></div>
+        <div id="loading">
+          <h2>Đang kiểm tra phiên…</h2>
+          <p>Vui lòng chờ trong giây lát.</p>
+        </div>
+        <div id="guest" hidden>
+          <span class="eyebrow">CHÀO MỪNG BẠN</span>
+          <h2>Đăng nhập để tiếp tục</h2>
+          <p>
+            Bạn sẽ được chuyển tới SmartCard để xác thực. Nếu phiên đăng nhập tập trung còn hiệu lực, bạn có
+            thể tiếp tục mà không cần nhập lại thông tin.
+          </p>
+          <a class="primary" href="/login">Đăng nhập qua SmartCard <span aria-hidden="true">→</span></a>
+          <p class="small">
+            Cổng dịch vụ chỉ nhận thông tin được cấp quyền; không yêu cầu nhập PIN hay mật khẩu tại đây.
+          </p>
+        </div>
+        <button id="retry" class="text-button" type="button" hidden>Kiểm tra lại kết nối</button>
+        <div class="connection">
+          <span class="dot"></span><span id="issuer">Hệ thống xác thực tập trung SmartCard</span>
+        </div>
+      </section>
+    </main>
+    <footer><span>KMA · Cổng dịch vụ</span><span>Danh tính được xác minh bởi SmartCard</span></footer>
+  </body>
+</html>

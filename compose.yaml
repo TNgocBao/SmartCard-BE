@@ -46,6 +46,7 @@ services:
       OUTBOX_ENABLED: "true"
       OUTBOX_POLL_MS: "1000"
       IDP_ISSUER: https://smartcart.local
+      SSO_COOKIE_SECURE: ${SSO_COOKIE_SECURE:-true}
       WEBAUTHN_RP_ID: smartcart.local
       WEBAUTHN_ORIGIN: https://smartcart.local
     depends_on:

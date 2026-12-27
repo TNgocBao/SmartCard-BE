@@ -52,6 +52,7 @@ final class OracleCardInventory implements CardInventory {
     private final FileLock lock;
     private Entry active;
     private boolean failed;
+    private String failureCode = "ORACLE_SWITCH_FAILED";
     private boolean closed;
     private String resetSlot;
 
@@ -203,6 +204,7 @@ final class OracleCardInventory implements CardInventory {
             if (!entry.id.isEmpty() && !entry.id.equals(actual) && !entry.slot.equals(resetSlot))
                 throw new CardOperationException("CARD_CHANGED", 409, "File trạng thái không khớp Card ID đã đăng ký.");
         } catch (CardOperationException e) {
+            failureCode = e.getErrorCode();
             failed = true;
             throw e;
         }
@@ -340,7 +342,7 @@ final class OracleCardInventory implements CardInventory {
             throw new CardOperationException("ORACLE_INVENTORY_CLOSED", 503,
                     "Kho thẻ đã dừng. Hãy khởi động lại Agent.");
         if (failed)
-            throw new CardOperationException("ORACLE_SWITCH_FAILED", 503,
+            throw new CardOperationException(failureCode, 503,
                     "Kho Oracle đang dừng sau lỗi chuyển thẻ. Kiểm tra log trước khi khởi động lại Agent.");
     }
 

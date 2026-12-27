@@ -1,6 +1,6 @@
 # Kiểm thử luồng thẻ SmartCard
 
-Lần chạy 2026-12-24T15:34:19.603848600Z. Seed 20261224. Tổng 1096, thất bại 0.
+Lần chạy 2026-12-26T10:34:35.232250500Z. Seed 20261226. Tổng 1096, thất bại 0.
 
 Chạy CardClient và InMemorySimulatorTransport (MOCK). Không chạy Oracle VM hoặc chip thật. Một ca có thể chứa nhiều assertion; số lượng không chứng minh bao phủ mọi trạng thái.
 
@@ -1109,4 +1109,6 @@ Luồng hiện tại: [SMART_CARD_FLOWS.md](SMART_CARD_FLOWS.md). Kết quả to
 
 ## Chạy lại
 
-Từ thư mục backend: `.\kma-card-agent\test.ps1 -Seeds 20261224`. Chỉ chọn một seed để chạy một lượt ma trận. Script còn chạy kiểm tra PIN/PUK, kho thẻ, ảnh và snapshot riêng; không cộng chúng vào số ca ma trận ở đầu file.
+Từ thư mục backend: `.\kma-card-agent\test.ps1 -Seeds 20261226`. Chỉ chọn một seed để chạy một lượt ma trận. Script còn chạy kiểm tra PIN/PUK, kho thẻ, ảnh và snapshot riêng; không cộng chúng vào số ca ma trận ở đầu file.
+
+Các seed đã chạy thành công trong lượt này gồm 20261226. Bảng chi tiết ghi lượt seed cuối cùng. Mỗi seed thay đổi dữ liệu nhị phân được sinh trong các nhóm APDU và RSA.

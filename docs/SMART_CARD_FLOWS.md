@@ -41,6 +41,8 @@ SHA-256 của gói truyền dùng đối chiếu dữ liệu; không phải MAC 
 
 ## 3. RSA và xác thực thẻ
 
+Khi thẻ được dùng để đăng nhập ứng dụng qua SSO, luồng ký challenge bên dưới vẫn thực hiện tại IdP. Ứng dụng chỉ nhận code/token từ IdP; không gọi Agent hoặc nhận file thẻ. Xem [SSO_IMPLEMENTATION.md](SSO_IMPLEMENTATION.md).
+
 RSA-2048 sinh trong applet; private key không có lệnh xuất, BE chỉ giữ public key SPKI và liên kết tài khoản. Chữ ký dùng **SHA-256 + RSA PKCS#1 v1.5** (`SHA256withRSA`), không dùng RSA để mã hóa ảnh/hồ sơ. Fingerprint là SHA-256 của public key DER.
 
 ```mermaid

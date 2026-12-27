@@ -26,7 +26,7 @@ final class PinKeyVault {
     private final AESKey wrappingKey = (AESKey) KeyBuilder.buildKey(KeyBuilder.TYPE_AES_TRANSIENT_DESELECT,
             KeyBuilder.LENGTH_AES_128, false);
     private final HMACKey passwordKey = (HMACKey) KeyBuilder.buildKey(KeyBuilder.TYPE_HMAC_TRANSIENT_DESELECT,
-            KeyBuilder.LENGTH_HMAC_SHA_256_BLOCK_64, false);
+            (short) 512, false); // Capacity in bits: one SHA-256 block, not the 64-byte constant.
     private final Signature hmac = Signature.getInstance(Signature.ALG_HMAC_SHA_256, false);
     private final AEADCipher wrapper = (AEADCipher) Cipher.getInstance(AEADCipher.ALG_AES_GCM, false);
     private final RandomData random = RandomData.getInstance(RandomData.ALG_SECURE_RANDOM);
@@ -64,8 +64,9 @@ final class PinKeyVault {
         byte[] envelope = recovery ? pukEnvelope : pinEnvelope;
         derive(secret, offset, length, envelope);
         try {
-            wrapper.init(wrappingKey, Cipher.MODE_DECRYPT, envelope, (short) 16, (short) 12, (short) 1, (short) 16,
-                    (short) 16);
+            // GCM is an online AEAD mode. The eight-argument init is for offline
+            // modes such as CCM and throws INVALID_INIT on Oracle for AES-GCM.
+            wrapper.init(wrappingKey, Cipher.MODE_DECRYPT, envelope, (short) 16, (short) 12);
             scratch[96] = recovery ? (byte) 2 : (byte) 1;
             wrapper.updateAAD(scratch, (short) 96, (short) 1);
             wrapper.doFinal(envelope, (short) 28, (short) 16, scratch, (short) 80);
@@ -83,8 +84,7 @@ final class PinKeyVault {
         random.generateData(stage, (short) 0, (short) 28);
         derive(secret, offset, length, stage);
         try {
-            wrapper.init(wrappingKey, Cipher.MODE_ENCRYPT, stage, (short) 16, (short) 12, (short) 1, (short) 16,
-                    (short) 16);
+            wrapper.init(wrappingKey, Cipher.MODE_ENCRYPT, stage, (short) 16, (short) 12);
             scratch[96] = kind;
             wrapper.updateAAD(scratch, (short) 96, (short) 1);
             dataKey.getKey(scratch, (short) 80);

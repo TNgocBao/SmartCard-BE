@@ -10,6 +10,9 @@ public class Bootstrap {
     @Bean ApplicationRunner initialize(Database db,Environment env,BCryptPasswordEncoder encoder,org.springframework.transaction.PlatformTransactionManager manager,vn.kma.idp.rbac.repository.RoleManagementRepository roles) {
         return args -> new org.springframework.transaction.support.TransactionTemplate(manager).executeWithoutResult(transaction -> {
             roles.ensureCatalog();
+            for(String scope:vn.kma.idp.sso.SsoClientService.STANDARD_SCOPES)
+                if(db.jdbc.queryForObject("SELECT COUNT(*) FROM oidc_scope WHERE scope_name=?",Integer.class,scope)==0)
+                    db.insert("oidc_scope",Map.of("scope_name",scope,"description",scope,"is_standard",true,"is_active",true));
             if(db.jdbc.queryForObject("SELECT COUNT(*) FROM account",Integer.class)>0) return;
             String password=env.getProperty("app.bootstrap-password","");
             if(password.length()<14 || password.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>72) throw new IllegalStateException("Set BOOTSTRAP_PASSWORD (14..72 characters) for first startup");

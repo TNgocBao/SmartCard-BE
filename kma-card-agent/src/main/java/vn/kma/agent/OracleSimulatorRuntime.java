@@ -62,7 +62,12 @@ final class OracleSimulatorRuntime implements OracleCardInventory.Runtime {
 
     private void install() throws CardOperationException {
         Path installer = home.getParent().resolve("SmartCard-FE/card-applet/install-simulator.ps1");
-        run(List.of("-File", installer.toString(), "-Port", Integer.toString(port)));
+        try {
+            run(List.of("-File", installer.toString(), "-Port", Integer.toString(port)));
+        } catch (CardOperationException e) {
+            throw new CardOperationException("ORACLE_APPLET_INSTALL_FAILED", 503,
+                    "Không cài được applet lên thẻ Oracle mới. Kiểm tra bản CAP và log trong state/managed.", e);
+        }
     }
 
     @Override

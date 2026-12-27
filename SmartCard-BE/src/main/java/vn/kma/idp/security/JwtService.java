@@ -47,7 +47,7 @@ public class JwtService {
             throw new ApiException(401,"INVALID_TOKEN");
         }
     }
-    private void validateStructure(String raw) throws Exception {
+    public static void validateStructure(String raw) throws Exception {
         if(raw==null || raw.length()>8192) throw new ApiException(401,"INVALID_TOKEN");
         String[] parts=raw.split("\\.",-1);
         if(parts.length!=3) throw new ApiException(401,"INVALID_TOKEN");

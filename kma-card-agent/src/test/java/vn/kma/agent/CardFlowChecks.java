@@ -9,7 +9,10 @@ import java.util.Base64;
 /** Standalone regression check for the mock agent's card flow. */
 public final class CardFlowChecks {
     public static void main(String[] args) throws Exception {
-        var card = new CardClient(new InMemorySimulatorTransport());
+        run(new CardClient(new InMemorySimulatorTransport()));
+    }
+
+    static void run(CardClient card) throws Exception {
         var identity = card.readIdentity();
         require(!card.readProfile("123456".toCharArray()).provisioned(), "new card should have no profile");
         try {

@@ -18,6 +18,7 @@ public class SessionGuard extends OncePerRequestFilter {
         this.jwt=jwt;
     }
     @Override protected void doFilterInternal(HttpServletRequest req,HttpServletResponse res,FilterChain chain) throws IOException,ServletException {
+        if(req.getRequestURI().startsWith("/oauth2/") || req.getRequestURI().startsWith("/.well-known/")) { chain.doFilter(req,res); return; }
         String header=req.getHeader("Authorization");
         if(header!=null && header.startsWith("Bearer ")) {
             try {

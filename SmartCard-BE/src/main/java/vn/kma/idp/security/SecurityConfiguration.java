@@ -13,9 +13,9 @@ public class SecurityConfiguration {
         return new BCryptPasswordEncoder(12);
     }
     @Bean SecurityFilterChain security(HttpSecurity http,SessionGuard guard,RateLimitFilter limiter,RequestTraceFilter trace) throws Exception {
-        return http.csrf(csrf -> csrf.disable()) // Desktop bearer-only API; no ambient authentication cookies.
+        return http.csrf(csrf -> csrf.disable()) // API requires bearer; OIDC validates exact callbacks, PKCE and signed logout hints.
         .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-        .authorizeHttpRequests(a -> a.requestMatchers("/api/v1/status","/api/v1/health","/actuator/health","/oauth2/jwks","/api/v1/auth/**").permitAll().anyRequest().authenticated())
+        .authorizeHttpRequests(a -> a.requestMatchers("/api/v1/status","/api/v1/health","/actuator/health","/oauth2/**","/.well-known/openid-configuration","/api/v1/auth/**").permitAll().anyRequest().authenticated())
         .exceptionHandling(e -> e.authenticationEntryPoint((req,res,ex) -> vn.kma.idp.shared.ErrorResponses.write(req,res,401,"AUTHENTICATION_REQUIRED")).accessDeniedHandler((req,res,ex) -> vn.kma.idp.shared.ErrorResponses.write(req,res,403,"ACCESS_DENIED")))
         .addFilterBefore(guard,org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter.class)
         .addFilterBefore(limiter,SessionGuard.class)

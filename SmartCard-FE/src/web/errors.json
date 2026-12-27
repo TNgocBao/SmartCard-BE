@@ -162,6 +162,7 @@
   "CARD_PROFILE_OWNER_MISMATCH": "Mã người dùng trong hồ sơ phải trùng tài khoản được gán. Muốn đổi người nhận, hãy xóa và cấp lại thẻ.",
   "CARD_STILL_ASSIGNED": "Thẻ đang được gán. Hãy thu hồi liên kết trước khi xóa và khởi tạo lại.",
   "ORACLE_SWITCH_FAILED": "Không lưu hoặc chuyển được thẻ Oracle. Kiểm tra log trong oracle-simulator/state/managed rồi khởi động lại Agent.",
+  "ORACLE_APPLET_INSTALL_FAILED": "Không cài được applet cho thẻ Oracle mới. Kiểm tra bản CAP và log cài đặt trong oracle-simulator/state/managed; file thẻ cũ được giữ nguyên.",
   "ORACLE_START_FAILED": "Oracle chưa mở cổng. Kiểm tra log và dừng simulator chạy thủ công trước khi dùng kho thẻ.",
   "ORACLE_STORAGE_FAILED": "Không lưu hoặc mở được kho trạng thái Oracle.",
   "ORACLE_CONFIGURATION_INVALID": "Kho Oracle cần simulator chạy trên loopback của máy trạm.",
@@ -174,5 +175,8 @@
   "CARD_OPERATION_TIMEOUT": "Thao tác thẻ quá thời gian. Kiểm tra Agent và Oracle Simulator rồi thử lại.",
   "PUK_REQUIRED": "Cần xác thực PUK để thực hiện thao tác này.",
   "ROUTE_NOT_FOUND": "Đường dẫn thao tác thẻ không hợp lệ. Hãy tải lại giao diện.",
-  "PIN_CONFIRMATION_MISMATCH": "PIN xác nhận không khớp PIN mới."
+  "PIN_CONFIRMATION_MISMATCH": "PIN xác nhận không khớp PIN mới.",
+  "SSO_CLIENT_INVALID": "Cấu hình ứng dụng SSO không hợp lệ. Kiểm tra mã, tên, loại và trạng thái ứng dụng.",
+  "SSO_SCOPE_INVALID": "Phạm vi chia sẻ không hợp lệ. Cần openid và chỉ chọn các phạm vi được hỗ trợ.",
+  "SSO_CLIENT_IMMUTABLE": "Không thể đổi mã hoặc loại của ứng dụng đã tạo. Hãy đăng ký ứng dụng khác."
 }
